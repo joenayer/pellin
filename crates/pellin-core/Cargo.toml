@@ -3,16 +3,16 @@ name = "pellin-core"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Rust twin of Pellin's deterministic text layer (formatting engine + legacy cleanup). Shadow side project: never ships; judged by parity with the Python original."
+description = "Pellin core: deterministic text formatting, plausibility guard, chunking, ASR decode, and built-in zero-latency dictionary."
 
 [dependencies]
+aho-corasick = "1"
+arc-swap = "1"
 fancy-regex = "0.16"
-sherpa-onnx = "=2.0.1"
 regex = "1"
-
-[dev-dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sherpa-onnx = "=2.0.1"
 
 [lints]
 workspace = true

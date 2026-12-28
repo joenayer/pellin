@@ -7,22 +7,29 @@ cd "$ROOT_DIR"
 echo "==> [1/5] Checking Rust formatting..."
 cargo fmt --all -- --check
 
-echo "==> [2/5] Running Clippy on Linux-buildable core crates (-D warnings)..."
+echo "==> [2/5] Running Clippy on Linux-buildable core targets (-D warnings)..."
 cargo clippy -p pellin-common --all-targets -- -D warnings
+cargo clippy -p pellin-core --test dictionary_unit --bin dict_corpus_check -- -D warnings
 
-echo "==> [3/5] Running unit tests (pellin-common + pellin-core --lib)..."
+echo "==> [3/5] Running unit tests (pellin-common + pellin-core --lib + dictionary_unit)..."
 cargo test -p pellin-common
 cargo test -p pellin-core --lib
+cargo test -p pellin-core --test dictionary_unit
 
-echo "==> [4/5] Floor guard (no #[allow(...)], no todo!/unimplemented! in src/)..."
-if rg -n '#\[allow\(' crates/*/src/ >/dev/null 2>&1; then
-  echo "ERROR: Found #[allow(...)] suppression in crates/*/src/:"
-  rg -n '#\[allow\(' crates/*/src/
+echo "==> [4/5] Floor guard (no #[allow(...)], no #[ignore], no todo!/unimplemented! in src/ or tests/)..."
+if grep -rnE '#\[allow\(' crates/*/src/ crates/*/tests/ >/dev/null 2>&1; then
+  echo "ERROR: Found #[allow(...)] suppression:"
+  grep -rnE '#\[allow\(' crates/*/src/ crates/*/tests/
   exit 1
 fi
-if rg -n '\b(todo|unimplemented)!\(' crates/*/src/ >/dev/null 2>&1; then
-  echo "ERROR: Found todo!/unimplemented! stub in crates/*/src/:"
-  rg -n '\b(todo|unimplemented)!\(' crates/*/src/
+if grep -rnE '#\[ignore' crates/*/src/ crates/*/tests/ >/dev/null 2>&1; then
+  echo "ERROR: Found #[ignore] skipped test:"
+  grep -rnE '#\[ignore' crates/*/src/ crates/*/tests/
+  exit 1
+fi
+if grep -rnE '\b(todo|unimplemented)!\(' crates/*/src/ crates/*/tests/ >/dev/null 2>&1; then
+  echo "ERROR: Found todo!/unimplemented! stub:"
+  grep -rnE '\b(todo|unimplemented)!\(' crates/*/src/ crates/*/tests/
   exit 1
 fi
 
