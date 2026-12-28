@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pellin - Past dictations</title>
+<style>
+  :root{
+    --sheet-bg:#f9f9f9; --surface:#ffffff; --ink:#1b1b1b; --muted:#5d5d5d;
+    --border:#e2e2e2; --border-strong:#cfcfcf; --accent:#005fb8; --accent-rgb:0,95,184;
+    --ok:#2e7d52; --bad:#c42b1c; --sel-bg:#e9f2fb;
+    --shadow:0 10px 32px rgba(10,14,20,.28),0 2px 8px rgba(10,14,20,.18);
+    --font:"Segoe UI",system-ui,sans-serif;
+  }
+  @font-face{
+    font-family:"Atkinson Hyperlegible Next";
+    src:url("https://media.pellin.invalid/font/atkinson.ttf") format("truetype");
+    font-weight:400;
+  }
+  @font-face{
+    font-family:"Atkinson Hyperlegible Next";
+    src:url("https://media.pellin.invalid/font/atkinson-semibold.ttf") format("truetype");
+    font-weight:600;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    font-family:var(--font);color:var(--ink);
+    background:transparent;overflow:hidden;
+    -webkit-user-select:none;user-select:none;cursor:default;
+  }
+  .pad{position:absolute;inset:24px}
+  .sheet{
+    position:absolute;inset:0;background:var(--sheet-bg);
+    border:1px solid var(--border-strong);border-radius:8px;box-shadow:var(--shadow);
+    display:flex;flex-direction:column;overflow:hidden;
+  }
+  /* header */
+  .shead{display:flex;align-items:center;gap:9px;padding:11px 12px 9px 14px;flex:none}
+  .shead img{width:20px;height:20px;flex:none}
+  .shead .t1{font-size:13px;font-weight:600;line-height:1.15;white-space:nowrap}
+  .shead .t2{font-size:12px;color:var(--muted);line-height:1.15;white-space:nowrap}
+  .shead .sp{flex:1}
+  .hbtn{
+    font:inherit;font-size:12px;color:var(--ink);background:transparent;
+    border:1px solid var(--border-strong);border-radius:4px;padding:4px 10px;cursor:pointer;
+    white-space:nowrap;flex:none;
+  }
+  .hbtn:hover{border-color:var(--muted)}
+  .xbtn{
+    width:26px;height:26px;flex:none;display:flex;align-items:center;justify-content:center;
+    background:transparent;border:1px solid transparent;border-radius:4px;cursor:pointer;color:var(--ink);
+  }
+  .xbtn:hover{border-color:var(--border-strong)}
+  .xbtn svg{display:block}
+  /* tabs */
+  .tabs{display:flex;gap:2px;padding:0 10px;border-bottom:1px solid var(--border);flex:none}
+  .tab{
+    font-size:12.5px;padding:6px 10px 7px;color:var(--muted);cursor:pointer;
+    border-bottom:2px solid transparent;white-space:nowrap;background:none;border-top:0;border-left:0;border-right:0;
+    font-family:inherit;
+  }
+  .tab.on{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
+  /* list */
+  .tlist{flex:1;overflow-y:auto;padding:6px;min-height:0}
+  .trow{
+    display:flex;gap:8px;padding:7px 8px;border-radius:5px;cursor:pointer;align-items:flex-start;
+    border:1px solid transparent;
+  }
+  .trow:hover{background:var(--surface)}
+  .trow.sel{background:var(--sel-bg);border-color:var(--border)}
+  .tmark{flex:none;width:16px;text-align:center;font-size:12px;line-height:1.35}
+  .tmark.ok{color:var(--ok)} .tmark.bad{color:var(--bad)}
+  .tmain{flex:1;min-width:0}
+  .tmeta{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
+  .trow.sel .tmeta{color:var(--ink)}
+  .ttext{
+    font-size:13px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .trow.sel .ttext{white-space:normal;overflow:visible;text-overflow:clip;-webkit-user-select:text;user-select:text}
+  .tempty{padding:22px 10px;text-align:center;color:var(--muted);font-size:13px}
+  /* playbar */
+  .playbar{
+    display:none;align-items:center;gap:9px;padding:7px 14px 2px;flex:none;
+    font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;
+  }
+  .playbar.on{display:flex}
+  .ptrack{flex:1;height:4px;border-radius:2px;background:var(--border-strong);overflow:hidden}
+  .pfill{height:100%;width:0%;background:var(--accent)}
+  /* actions */
+  .sa{display:flex;gap:7px;padding:9px 12px 4px;flex:none;flex-wrap:nowrap}
+  .abtn{
+    font:inherit;font-size:12.5px;padding:6px 12px;border-radius:4px;cursor:pointer;
+    border:1px solid var(--border-strong);background:var(--sheet-bg);color:var(--ink);white-space:nowrap;
+  }
+  .abtn:hover:not(:disabled){border-color:var(--muted)}
+  .abtn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  .abtn.primary:hover:not(:disabled){border-color:var(--accent);filter:brightness(1.1)}
+  .abtn:disabled{opacity:.42;cursor:default}
+  /* status */
+  .sstat{
+    padding:5px 14px 10px;font-size:12px;color:var(--muted);flex:none;line-height:1.35;min-height:16px;
+  }
+</style>
+</head>
+<body>
+<div class="pad"><div class="sheet" id="sheet">
+  <div class="shead">
+    <img id="brand" src="https://media.pellin.invalid/brand.png" alt="" onerror="this.style.display='none'">
+    <div><div class="t1">Pellin</div><div class="t2">Past dictations</div></div>
+    <div class="sp"></div>
+    <button class="hbtn" id="btnRefresh" title="Reload the list from the store">Refresh</button>
+    <button class="xbtn" id="btnClose" title="Close (Esc)" aria-label="Close">
+      <svg width="11" height="11" viewBox="0 0 11 11"><path d="M1 1 L10 10 M10 1 L1 10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <div class="tabs">
+    <button class="tab on" id="tabTakes">Past dictations</button>
+    <button class="tab" id="tabWords">My words</button>
+  </div>
+  <div class="tlist" id="tlist"></div>
+  <div class="playbar" id="playbar"><span id="pcur">0:00</span><div class="ptrack"><div class="pfill" id="pfill"></div></div><span id="pdur">0:00</span></div>
+  <div class="sa">
+    <button class="abtn" id="btnCopy">Copy</button>
+    <button class="abtn primary" id="btnPaste">Paste</button>
+    <button class="abtn" id="btnRetry">Try again</button>
+    <button class="abtn" id="btnPlay">Play</button>
+  </div>
+  <div class="sstat" id="sstat"></div>
+</div></div>
+<audio id="player" preload="auto"></audio>
+<script>
+"use strict";
+/* Pellin takes sheet (Job 4 slice 3). The host owns the store;
+   this page renders what the host pushes and reports intents.
+   It never invents take data: every row, state and enablement
+   comes from the host's push, keyed by take id. */
+var takes = [], selId = null, statusText = "", statusHold = false, expectedWidth = 380;
+var playingId = null, playRetried = false;
+var $ = function(id){ return document.getElementById(id); };
+var listEl = $("tlist"), statEl = $("sstat"), player = $("player");
+
+function post(o){ try{ chrome.webview.postMessage(JSON.stringify(o)); }catch(e){} }
+function esc(s){ return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+function sel(){ for(var i=0;i<takes.length;i++) if(takes[i].id===selId) return takes[i]; return null; }
+function fmtT(s){ if(!isFinite(s)||s<0) s=0; s=Math.floor(s); return Math.floor(s/60)+":"+("0"+(s%60)).slice(-2); }
+
+function metaFor(t){
+  var m = t.time + " \u00b7 ";
+  if(t.outcome==="delivered") return m + t.words + (t.words===1?" word":" words") + " \u00b7 Delivered";
+  if(t.outcome==="interrupted") return m + "Interrupted";
+  return m + "Not delivered";
+}
+function statusFor(t){
+  if(!t) return takes.length ? (takes.length + (takes.length===1?" past dictation":" past dictations") + " \u00b7 newest first") : "No past dictations yet.";
+  var hasText = t.transcript.length>0, hasAudio = !!t.has_audio;
+  if(!hasText && !hasAudio) return "This take has no words and no recording, so there is nothing to copy, paste, or play.";
+  if(t.outcome!=="delivered" && hasAudio) return "Not delivered \u2014 the recording is kept, so Try again can decode it once more.";
+  if(!hasAudio) return "This take\u2019s recording is gone, so Try again and Play are off.";
+  if(t.outcome==="delivered") return "Delivered \u00b7 " + t.words + (t.words===1?" word":" words") + " \u00b7 the recording is kept.";
+  return "Not delivered.";
+}
+function setStatus(txt, hold){
+  statusText = txt; statusHold = !!hold; statEl.textContent = txt;
+  post({type:"status", text:txt});
+}
+function render(){
+  var h = "";
+  if(!takes.length) h = '<div class="tempty">No dictations yet.</div>';
+  for(var i=0;i<takes.length;i++){
+    var t = takes[i], isSel = t.id===selId;
+    var mark = t.outcome==="delivered" ? '<span class="tmark ok">\u2713</span>'
+             : t.outcome==="interrupted" ? '<span class="tmark bad">\u25b3</span>'
+             : '<span class="tmark bad">\u25b3</span>';
+    h += '<div class="trow'+(isSel?" sel":"")+'" data-id="'+esc(t.id)+'">'+mark+
+         '<div class="tmain"><div class="tmeta">'+esc(metaFor(t))+'</div>'+
+         '<div class="ttext">'+(t.transcript.length?esc(t.transcript):"&nbsp;")+'</div></div></div>';
+  }
+  listEl.innerHTML = h;
+  var rows = listEl.querySelectorAll(".trow");
+  for(var r=0;r<rows.length;r++){
+    rows[r].addEventListener("click", function(){ selectRow(this.getAttribute("data-id"), true); });
+  }
+  syncActions(); syncPlayUI();
+  var s = sel();
+  var selEl = listEl.querySelector(".trow.sel");
+  if(selEl) selEl.scrollIntoView({block:"nearest"});
+  /* The ambient status follows the selection until an action
+     or the host sets one explicitly (statusHold). The very
+     first render happens before the host's first push, so a
+     latched empty-state text must never survive real data. */
+  if(!statusHold) setStatus(statusFor(s), false);
+}
+function syncActions(){
+  var t = sel();
+  var hasText = !!t && t.transcript.length>0, hasAudio = !!t && !!t.has_audio;
+  $("btnCopy").disabled = !hasText;
+  $("btnPaste").disabled = !hasText;
+  $("btnRetry").disabled = !hasAudio;
+  $("btnPlay").disabled = !hasAudio && playingId===null;
+  $("btnPlay").textContent = playingId ? "Stop" : "Play";
+}
+function selectRow(id, announce){
+  selId = id;
+  statusHold = false;
+  render();
+  setStatus(statusFor(sel()), false);
+  if(announce) post({type:"select", id:id});
+}
+function stopPlay(silent){
+  try{ player.pause(); }catch(e){}
+  playingId = null; playRetried = false;
+  syncPlayUI(); syncActions();
+}
+function syncPlayUI(){
+  var on = playingId!==null;
+  $("playbar").classList.toggle("on", on);
+  if(!on){ $("pfill").style.width = "0%"; $("pcur").textContent = "0:00"; }
+  $("btnPlay").textContent = on ? "Stop" : "Play";
+}
+function playTake(id, wav){
+  var t = null; for(var i=0;i<takes.length;i++) if(takes[i].id===id) t = takes[i];
+  if(!t) return;
+  stopPlay(true);
+  playingId = id; playRetried = !!wav;
+  player.src = "https://media.pellin.invalid/take/" + encodeURIComponent(id) + (wav ? "?fmt=wav" : "");
+  $("pdur").textContent = fmtT(t.duration_s||0);
+  syncPlayUI(); syncActions();
+  var p = player.play();
+  if(p && p.catch) p.catch(function(){});
+  post({type:"play_event", ev:"request", id:id, wav:!!wav});
+}
+player.addEventListener("playing", function(){
+  post({type:"play_event", ev:"started", id:playingId, d:player.duration||0});
+});
+player.addEventListener("timeupdate", function(){
+  $("pcur").textContent = fmtT(player.currentTime||0);
+  if(player.duration>0) $("pfill").style.width = ((player.currentTime/player.duration)*100)+"%";
+});
+player.addEventListener("durationchange", function(){
+  if(isFinite(player.duration)) $("pdur").textContent = fmtT(player.duration);
+});
+player.addEventListener("ended", function(){
+  post({type:"play_event", ev:"ended", id:playingId, t:player.currentTime||0, d:player.duration||0});
+  var id = playingId; playingId = null; syncPlayUI(); syncActions();
+  setStatus("Played to the end.", true);
+});
+player.addEventListener("error", function(){
+  if(playingId && !playRetried){
+    playRetried = true;
+    post({type:"play_event", ev:"wav_fallback", id:playingId});
+    player.src = "https://media.pellin.invalid/take/" + encodeURIComponent(playingId) + "?fmt=wav";
+    var p = player.play(); if(p && p.catch) p.catch(function(){});
+    return;
+  }
+  post({type:"play_event", ev:"error", id:playingId});
+  playingId = null; syncPlayUI(); syncActions();
+  setStatus("The recording could not be played.", true);
+});
+
+$("btnClose").addEventListener("click", function(){ post({type:"intent", intent:"close_sheet"}); });
+$("btnRefresh").addEventListener("click", function(){ post({type:"intent", intent:"refresh"}); });
+$("tabWords").addEventListener("click", function(){ post({type:"intent", intent:"open_words"}); });
+$("tabTakes").addEventListener("click", function(){});
+$("btnCopy").addEventListener("click", function(){ var t=sel(); if(t) post({type:"intent", intent:"copy_take", id:t.id}); });
+$("btnPaste").addEventListener("click", function(){ var t=sel(); if(t) post({type:"intent", intent:"paste_take", id:t.id}); });
+$("btnRetry").addEventListener("click", function(){
+  var t=sel(); if(!t) return;
+  setStatus("Trying again \u2014 decoding the recording\u2026", true);
+  post({type:"intent", intent:"retry_take", id:t.id});
+});
+$("btnPlay").addEventListener("click", function(){
+  if(playingId){ stopPlay(true); setStatus("Stopped.", true); post({type:"play_event", ev:"stopped", id:selId}); return; }
+  var t=sel(); if(t) playTake(t.id, false);
+});
+document.addEventListener("keydown", function(e){
+  if(e.key==="Escape"){ post({type:"intent", intent:"close_sheet"}); e.preventDefault(); return; }
+  if(e.key==="ArrowDown" || e.key==="ArrowUp"){
+    if(!takes.length) return;
+    var i = 0; for(var k=0;k<takes.length;k++) if(takes[k].id===selId) i = k;
+    i = e.key==="ArrowDown" ? Math.min(takes.length-1, i+1) : Math.max(0, i-1);
+    selectRow(takes[i].id, true); e.preventDefault(); return;
+  }
+  if(e.key==="Enter"){
+    var t = sel(); if(t && t.transcript.length>0){ post({type:"intent", intent:"paste_take", id:t.id}); e.preventDefault(); }
+  }
+});
+document.addEventListener("contextmenu", function(e){ e.preventDefault(); });
+
+function applyTheme(th){
+  if(!th) return; var r = document.documentElement.style;
+  var map = {"sheet_bg":"--sheet-bg","surface":"--surface","ink":"--ink","muted":"--muted",
+    "border":"--border","border_strong":"--border-strong","accent":"--accent","ok":"--ok",
+    "bad":"--bad","sel_bg":"--sel-bg","shadow":"--shadow"};
+  for(var k in map) if(th[k]) r.setProperty(map[k], th[k]);
+  if(th.accent_rgb) r.setProperty("--accent-rgb", th.accent_rgb);
+}
+function applyFont(on){
+  document.documentElement.style.setProperty("--font",
+    on ? '"Atkinson Hyperlegible Next","Segoe UI",sans-serif' : '"Segoe UI",system-ui,sans-serif');
+}
+
+/* -------- P-OVERLAP (a) self-audit: geometry + glyph + point.
+   Ellipsis Inventory (PLAN section 2.1): exactly ONE member
+   class may ellipsize - the UNSELECTED row's transcript line.
+   Everything else must fit, glyph layer included. -------- */
+function audit(){
+  var checks = [];
+  function ck(name, pass, detail){ checks.push({name:name, pass:!!pass, detail:detail||""}); }
+  function fits(el){ return el.scrollWidth <= el.clientWidth+1 && el.scrollHeight <= el.clientHeight+1; }
+  function inside(inner, outer){ 
+    return inner.left >= outer.left-1 && inner.right <= outer.right+1 &&
+           inner.top >= outer.top-1 && inner.bottom <= outer.bottom+1;
+  }
+  function atPoint(el){
+    var r = el.getBoundingClientRect();
+    if(r.width===0 || r.height===0) return false;
+    var hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
+    return hit === el || el.contains(hit);
+  }
+  function atPointXY(el, x, y){
+    var hit = document.elementFromPoint(x, y);
+    return hit === el || el.contains(hit);
+  }
+  /* The point of a row that is actually clickable: its rect
+     intersected with the list's visible region (a selected
+     row taller than the viewport has its center below the
+     fold; the visible part is what a click can land on). */
+  function visPoint(el, clip){
+    var r = el.getBoundingClientRect();
+    var x = r.left + r.width/2;
+    var y = Math.max(clip.top+3, Math.min(clip.bottom-3, r.top + r.height/2));
+    return [Math.round(x), Math.round(y)];
+  }
+  var sheet = $("sheet"), sr = sheet.getBoundingClientRect();
+  ck("sheet is the token width ("+expectedWidth+" CSS px)", Math.abs(Math.round(sr.width) - expectedWidth) <= 1, "borderBoxWidth="+Math.round(sr.width));
+  ck("sheet inside window", inside(sr, {left:0, top:0, right:window.innerWidth, bottom:window.innerHeight}), Math.round(sr.width)+"x"+Math.round(sr.height));
+  var list = listEl, lr = list.getBoundingClientRect();
+  var actR = document.querySelector(".sa").getBoundingClientRect();
+  ck("list does not cover the action bar", lr.bottom <= actR.top+1, "listBottom="+Math.round(lr.bottom)+" actTop="+Math.round(actR.top));
+  var stR = statEl.getBoundingClientRect();
+  ck("status line inside sheet", inside(stR, sr), "");
+  ck("status text fits (glyph)", fits(statEl), statEl.textContent.slice(0,40));
+  var rows = listEl.querySelectorAll(".trow");
+  var rowsIn = true, glyphBad = [], i, r;
+  for(i=0;i<rows.length;i++){
+    r = rows[i].getBoundingClientRect();
+    if(r.left < lr.left-1 || r.right > lr.right+1) rowsIn = false;
+    var meta = rows[i].querySelector(".tmeta"), tx = rows[i].querySelector(".ttext");
+    if(meta && !fits(meta)) glyphBad.push("meta:"+rows[i].getAttribute("data-id"));
+    if(tx && !rows[i].classList.contains("sel") && tx.scrollHeight > tx.clientHeight+1) glyphBad.push("rowclip:"+rows[i].getAttribute("data-id"));
+    if(tx && rows[i].classList.contains("sel") && !fits(tx)) glyphBad.push("seltext:"+rows[i].getAttribute("data-id"));
+  }
+  ck("every row inside the list horizontally", rowsIn, rows.length+" rows");
+  ck("glyph layer: only unselected transcripts may ellipsize", glyphBad.length===0, glyphBad.join(","));
+  var selEl = listEl.querySelector(".trow.sel");
+  if(selEl){
+    r = selEl.getBoundingClientRect();
+    var fully = r.top >= lr.top-1 && r.bottom <= lr.bottom+1;
+    var topAligned = r.top <= lr.top+1 && r.bottom > lr.bottom;
+    ck("selected row wholly in view (or top-aligned)", fully || topAligned, "row "+Math.round(r.top)+"-"+Math.round(r.bottom)+" list "+Math.round(lr.top)+"-"+Math.round(lr.bottom));
+  } else ck("selected row wholly in view (or top-aligned)", takes.length===0, "no selection");
+  if(selEl){
+    var selTx = selEl.querySelector(".ttext");
+    if(selTx){
+      var tr2 = selTx.getBoundingClientRect();
+      ck("selected transcript inside its row (glyph)", tr2.bottom <= r.bottom+1 && tr2.top >= r.top-1, "text "+Math.round(tr2.top)+"-"+Math.round(tr2.bottom)+" row "+Math.round(r.top)+"-"+Math.round(r.bottom));
+    }
+  }
+  var btns = ["btnCopy","btnPaste","btnRetry","btnPlay","btnRefresh","btnClose","tabTakes","tabWords"];
+  for(i=0;i<btns.length;i++) ck("element-at-point: "+btns[i], atPoint($(btns[i])), "");
+  var firstVis = null;
+  for(i=0;i<rows.length;i++){
+    var vr = rows[i].getBoundingClientRect();
+    if(Math.min(vr.bottom, lr.bottom) - Math.max(vr.top, lr.top) >= 2){ firstVis = rows[i]; break; }
+  }
+  if(firstVis){ var fp = visPoint(firstVis, lr); var fh = document.elementFromPoint(fp[0], fp[1]); ck("element-at-point: first visible row", atPointXY(firstVis, fp[0], fp[1]), "at="+fp[0]+","+fp[1]+" hit="+(fh ? (fh.className||fh.id||fh.tagName) : "null")+" rowRect="+JSON.stringify(firstVis.getBoundingClientRect())); }
+  else ck("element-at-point: first visible row", rows.length===0, "no visible row");
+  if(selEl){ var spp = visPoint(selEl, lr); ck("element-at-point: selected row", atPointXY(selEl, spp[0], spp[1]), ""); }
+  var pass = true; for(i=0;i<checks.length;i++) if(!checks[i].pass) pass = false;
+  function ctr(el){ var b = el.getBoundingClientRect(); return [Math.round(b.left + b.width/2), Math.round(b.top + b.height/2)]; }
+  var kp = { close:ctr($("btnClose")), refresh:ctr($("btnRefresh")), copy:ctr($("btnCopy")),
+    paste:ctr($("btnPaste")), retry:ctr($("btnRetry")), play:ctr($("btnPlay")),
+    tabWords:ctr($("tabWords")), tabTakes:ctr($("tabTakes")), rows:{} };
+  for(i=0;i<rows.length;i++){
+    var rr = rows[i].getBoundingClientRect();
+    if(Math.min(rr.bottom, lr.bottom) - Math.max(rr.top, lr.top) >= 2) kp.rows[rows[i].getAttribute("data-id")] = visPoint(rows[i], lr);
+  }
+  post({type:"audit_result", page:"takes", pass:pass, checks:checks, kp:kp,
+        dpr:window.devicePixelRatio||1, sel:selId, count:takes.length,
+        playing:playingId, status:statusText,
+        font:getComputedStyle(document.body).fontFamily});
+}
+
+if(window.chrome && chrome.webview){
+  chrome.webview.addEventListener("message", function(e){
+    var m = e.data; if(!m) return;
+    if(m.kind==="takes"){
+      if(m.sheet_width) expectedWidth = m.sheet_width;
+      applyTheme(m.theme);
+      applyFont(!!m.legibility_font);
+      takes = m.takes || [];
+      if(!sel() && takes.length) selId = takes[0].id;
+      if(m.select) selId = m.select;
+      render();
+    } else if(m.kind==="status"){
+      setStatus(m.text||"", true);
+    } else if(m.kind==="cmd"){
+      if(m.cmd==="audit") audit();
+      else if(m.cmd==="select" && m.id){ selectRow(m.id, true); }
+      else if(m.cmd==="play_wav"){ var t = sel(); if(t) playTake(t.id, true); }
+    }
+  });
+  post({type:"ready"});
+}
+render();
+</script>
+</body>
+</html>

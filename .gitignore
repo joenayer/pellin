@@ -1,0 +1,33 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local models, personal audio takes, crash dumps (never commit)
+/models/
+/takes/
+/corpus/
+*.onnx
+*.onnx.data
+*.gguf
+*.bin
+*.wav
+*.flac
+*.opus
+*.dmp
+webview2-udf/
+
+# Secrets & local overrides
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

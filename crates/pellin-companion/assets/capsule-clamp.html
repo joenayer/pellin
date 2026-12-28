@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pellin capsule</title>
+<!--
+  Job 4, slice 2: the capsule as an HTML surface inside the Rust
+  companion (PLAN v2 section 2.1). Design tokens and geometry are
+  Entry A's, as approved in the slice-0 artifact; the host pushes
+  the palette (tokens_for + the Windows accent) with every state,
+  so this page owns layout and motion, never color decisions.
+
+  Bridge (PLAN section 1): host -> page {kind:"state", ...};
+  page -> host report_size / meter_paint / intent / audit_result /
+  ready. The page executes nothing and stores nothing.
+-->
+<style>
+  :root{
+    --surface:#f9f9f9; --ink:#1b1b1b; --muted:#616161; --border:#cfcfcf;
+    --accent:#005fb8; --accent-rgb:0,95,184;
+    --ok:#2e7d52; --bad:#c42b1c; --mic:#4d4d4d; --work-tick:#9db8cf;
+    --kbd-bg:#f9f9f9;
+    --shadow:0 10px 32px rgba(10,14,20,.28),0 2px 8px rgba(10,14,20,.18);
+  }
+  *{ box-sizing:border-box; -webkit-user-select:none; user-select:none; }
+  html,body{ margin:0; padding:0; background:transparent; overflow:hidden;
+    font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
+  body{ width:100vw; height:100vh; display:flex; align-items:center; justify-content:center; }
+  .capsule{
+    height:40px; border-radius:20px; background:var(--surface);
+    border:1px solid var(--border); box-shadow:var(--shadow); color:var(--ink);
+    display:flex; align-items:center; position:relative; white-space:nowrap;
+    flex:0 0 auto;
+  }
+  .capsule[data-state="listening"], .capsule[data-state="working"],
+  .capsule[data-state="handsfree"], .capsule[data-state="placement"]{ width:148px; padding:0 13px; }
+  .capsule[data-state="delivered"]{ width:44px; justify-content:center; padding:0; }
+  .capsule[data-state="failed"]{ width:max-content; min-width:385px; max-width:560px; padding:0 12px 0 13px; }
+  .capsule[data-state="rest"], .capsule[data-state="loading"],
+  .capsule[data-state="ready"]{ visibility:hidden; }
+  .cap-mic{ color:var(--mic); display:none; flex:0 0 auto; }
+  .capsule[data-state="listening"] .cap-mic, .capsule[data-state="working"] .cap-mic,
+  .capsule[data-state="handsfree"] .cap-mic, .capsule[data-state="placement"] .cap-mic{ display:inline-flex; }
+  .cap-meter{ display:none; align-items:center; gap:3.1px; height:20px; margin-left:9px; position:relative; flex:1; }
+  .capsule[data-state="listening"] .cap-meter, .capsule[data-state="working"] .cap-meter,
+  .capsule[data-state="handsfree"] .cap-meter{ display:flex; }
+  .cap-meter i{ flex:0 0 auto; width:2.6px; border-radius:999px; background:var(--accent); height:4px; }
+  .capsule[data-state="working"] .cap-meter i{ background:var(--work-tick); }
+  .capsule[data-state="working"] .cap-meter::after{ content:""; position:absolute; top:0; bottom:0; width:34px;
+    border-radius:999px; background:linear-gradient(90deg,transparent,rgba(0,95,184,.4),transparent);
+    animation:sweep 1.5s ease-in-out infinite alternate; }
+  @keyframes sweep{ from{ left:-8px; } to{ left:calc(100% - 26px); } }
+  .cap-check{ display:none; color:var(--ok); }
+  .capsule[data-state="delivered"] .cap-check{ display:inline-flex; }
+  .cap-fail{ display:none; align-items:center; gap:9px; width:100%; }
+  .capsule[data-state="failed"] .cap-fail{ display:flex; }
+  .cap-alert{ color:var(--bad); display:inline-flex; flex:0 0 auto; }
+  .cap-fail-text{ font-size:13.5px; white-space:nowrap; }
+  .cap-keys{ margin-left:auto; display:flex; gap:12px; align-items:center; }
+  .keycap{ display:inline-flex; align-items:center; gap:6px; background:none; border:0;
+    font:inherit; cursor:pointer; padding:2px; color:var(--ink); }
+  .keycap kbd{ font-family:inherit; font-size:11.5px; background:var(--kbd-bg);
+    border:1px solid var(--border); border-bottom-width:2px; border-radius:4px; padding:2px 6px; }
+  .keycap em{ font-style:normal; font-size:12.5px; color:var(--muted); }
+  .keycap:hover em{ color:var(--ink); }
+  .cap-place{ display:none; font-size:12px; color:var(--muted); margin-left:9px; }
+  .capsule[data-state="placement"] .cap-place{ display:inline; }
+  .capsule[data-state="handsfree"]{ animation:ringpulse 1.6s ease-in-out infinite; }
+  @keyframes ringpulse{
+    0%,100%{ box-shadow:var(--shadow), 0 0 0 1.5px rgb(var(--accent-rgb) / .95); }
+    50%{ box-shadow:var(--shadow), 0 0 0 4.5px rgb(var(--accent-rgb) / .25); }
+  }
+  .hidden{ display:none !important; }
+</style>
+<style>.cap-fail-text{max-width:70px;overflow:hidden;text-overflow:ellipsis}</style></head>
+<body>
+<div class="capsule" id="capsule" data-state="rest">
+  <span class="cap-mic" id="capMic">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3" fill="currentColor" stroke="none"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 19v3"/></svg>
+  </span>
+  <div class="cap-meter" id="capMeter"></div>
+  <span class="cap-place" id="capPlace">Drag to place</span>
+  <span class="cap-check hidden" id="capCheck">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12.5 L9.5 18 L20 6.5"/></svg>
+  </span>
+  <div class="cap-fail hidden" id="capFail">
+    <span class="cap-alert">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5 V13"/><path d="M12 16.6 v.2"/></svg>
+    </span>
+    <span class="cap-fail-text" id="failText">Not delivered</span>
+    <span class="cap-keys">
+      <button type="button" class="keycap" id="keyEnter"><kbd>Enter</kbd><em>Try again</em></button>
+      <button type="button" class="keycap" id="keyEsc"><kbd>Esc</kbd><em>Dismiss</em></button>
+    </span>
+  </div>
+</div>
+<script>
+(function(){
+  "use strict";
+  var cap = document.getElementById('capsule');
+  var meter = document.getElementById('capMeter');
+  var capMic = document.getElementById('capMic');
+  var capCheck = document.getElementById('capCheck');
+  var capFail = document.getElementById('capFail');
+  var capPlace = document.getElementById('capPlace');
+  var failText = document.getElementById('failText');
+  var TICKS = 17, ticks = [], prof = [];
+  for (var i = 0; i < TICKS; i++){
+    var t = document.createElement('i'); meter.appendChild(t); ticks.push(t);
+    prof.push(0.35 + 0.65 * Math.abs(Math.sin(i * 0.55)));
+  }
+
+  function post(obj){ try{ window.chrome.webview.postMessage(JSON.stringify(obj)); }catch(e){} }
+
+  var state = 'rest';
+  var targetLevel = 0, smoothLevel = 0;
+  var lastSeq = 0, postedSeq = 0, lastPushAt = 0, lastFrameAt = 0;
+  var rafOn = false, fadeTimer = 0;
+  var lastW = 0, lastH = 0, lastThemeKey = '';
+
+  function paintMeter(){
+    var lv = Math.max(smoothLevel, 0.00001);
+    var db = 20 * Math.log(lv) / Math.LN10;
+    var env = (db + 50) / 40; if (env < 0) env = 0; if (env > 1) env = 1;
+    for (var i = 0; i < TICKS; i++){
+      var h = 3 + env * 13.5 * prof[i];
+      if (h > 16.5) h = 16.5;
+      ticks[i].style.height = h.toFixed(2) + 'px';
+    }
+  }
+
+  function frame(now){
+    if (state !== 'listening' && state !== 'handsfree'){ rafOn = false; return; }
+    var dt = Math.min(0.1, Math.max(0.001, (now - lastFrameAt) / 1000 || 0.016));
+    lastFrameAt = now;
+    var tau = targetLevel > smoothLevel ? 0.030 : 0.160;
+    smoothLevel += (targetLevel - smoothLevel) * (1 - Math.exp(-dt / tau));
+    if (Math.abs(targetLevel - smoothLevel) < 0.0005) smoothLevel = targetLevel;
+    paintMeter();
+    if (lastSeq > postedSeq){
+      postedSeq = lastSeq;
+      post({type:'meter_paint', seq:lastSeq, level:targetLevel,
+            perf:Math.round(performance.now() * 1000) / 1000});
+    }
+    // Render-on-change is a hard rule (PLAN section 1): once the
+    // meter has settled and no fresh state has arrived for a
+    // beat, the loop stops; the next push restarts it.
+    var settling = Math.abs(targetLevel - smoothLevel) > 0.0005;
+    if (settling || (performance.now() - lastPushAt) < 400){
+      requestAnimationFrame(frame);
+    } else {
+      rafOn = false;
+    }
+  }
+
+  function startRaf(){
+    if (!rafOn){
+      rafOn = true;
+      lastFrameAt = performance.now();
+      requestAnimationFrame(frame);
+    }
+  }
+
+  function reportSize(){
+    if (state === 'rest' || state === 'loading' || state === 'ready') return;
+    var w = cap.offsetWidth, h = cap.offsetHeight;
+    if (w !== lastW || h !== lastH){
+      lastW = w; lastH = h;
+      post({type:'report_size', w:w, h:h, state:state});
+    }
+  }
+
+  function applyTheme(th){
+    if (!th) return;
+    var key = th.key || '';
+    if (key === lastThemeKey) return;
+    lastThemeKey = key;
+    var r = document.documentElement.style;
+    if (th.surface) r.setProperty('--surface', th.surface);
+    if (th.ink) r.setProperty('--ink', th.ink);
+    if (th.muted) r.setProperty('--muted', th.muted);
+    if (th.border) r.setProperty('--border', th.border);
+    if (th.accent) r.setProperty('--accent', th.accent);
+    if (th.accent_rgb) r.setProperty('--accent-rgb', th.accent_rgb);
+    if (th.ok) r.setProperty('--ok', th.ok);
+    if (th.bad) r.setProperty('--bad', th.bad);
+    if (th.mic) r.setProperty('--mic', th.mic);
+    if (th.work_tick) r.setProperty('--work-tick', th.work_tick);
+    if (th.kbd_bg) r.setProperty('--kbd-bg', th.kbd_bg);
+    if (th.shadow) r.setProperty('--shadow', th.shadow);
+  }
+
+  function applyState(s){
+    var prev = state;
+    state = s.phase || 'rest';
+    applyTheme(s.theme);
+    cap.setAttribute('data-state', state);
+    var listeningLike = (state === 'listening' || state === 'handsfree');
+    capMic.classList.toggle('hidden', !(listeningLike || state === 'working' || state === 'placement'));
+    meter.classList.toggle('hidden', !(listeningLike || state === 'working'));
+    capCheck.classList.toggle('hidden', state !== 'delivered');
+    capFail.classList.toggle('hidden', state !== 'failed');
+    capPlace.classList.toggle('hidden', state !== 'placement');
+    if (state === 'failed' && s.failure_line){ failText.textContent = s.failure_line; }
+    if (typeof s.level === 'number'){ targetLevel = s.level; }
+    if (typeof s.seq === 'number'){ lastSeq = s.seq; }
+    lastPushAt = performance.now();
+    if (fadeTimer){ clearTimeout(fadeTimer); fadeTimer = 0; }
+    cap.style.transition = '';
+    cap.style.opacity = '';
+    if (listeningLike){
+      if (prev === 'rest' || prev === 'loading' || prev === 'ready'){
+        // The caretaker's 83 ms listening fade-in, kept.
+        try{ cap.animate([{opacity:0},{opacity:1}], {duration:83}); }catch(e){}
+      }
+      startRaf();
+    } else if (state === 'delivered'){
+      // The caretaker's delivered envelope: the host hides the
+      // window at 683 ms; the pill fades over the last 83 ms.
+      fadeTimer = setTimeout(function(){
+        cap.style.transition = 'opacity 83ms linear';
+        cap.style.opacity = '0';
+      }, 600);
+    } else {
+      paintMeter();
+    }
+    requestAnimationFrame(reportSize);
+  }
+
+  function audit(){
+    var checks = {}, details = [];
+    var r = cap.getBoundingClientRect();
+    var geo = (r.left >= -1 && r.top >= -1 &&
+               r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1);
+    var kids = [capMic, meter, capCheck, capFail, capPlace];
+    for (var i = 0; i < kids.length; i++){
+      var el = kids[i];
+      if (el.classList.contains('hidden')) continue;
+      var kr = el.getBoundingClientRect();
+      if (kr.left < r.left - 1 || kr.top < r.top - 1 ||
+          kr.right > r.right + 1 || kr.bottom > r.bottom + 1){
+        geo = false; details.push('child-outside:' + (el.id || el.className));
+      }
+    }
+    checks.geometry = geo;
+    var glyph = true;
+    var els = cap.querySelectorAll('.cap-fail-text, .keycap kbd, .keycap em, .cap-place');
+    for (var j = 0; j < els.length; j++){
+      var e2 = els[j];
+      if (e2.offsetParent === null) continue;
+      if (e2.scrollWidth > e2.clientWidth + 1 || e2.scrollHeight > e2.clientHeight + 1){
+        glyph = false;
+        details.push('glyph:' + (e2.className || e2.tagName) + ':' +
+                     e2.scrollWidth + '>' + e2.clientWidth + ',' +
+                     e2.scrollHeight + '>' + e2.clientHeight);
+      }
+    }
+    checks.glyph = glyph;
+    var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    var at = document.elementFromPoint(cx, cy);
+    var point = !!(at && (at === cap || cap.contains(at)));
+    checks.point = point;
+    checks.pointTag = at ? (at.className || at.tagName) : 'null';
+    if (state === 'failed'){
+      var caps = cap.querySelectorAll('.keycap'), kp = true, kpXY = [];
+      for (var k = 0; k < caps.length; k++){
+        var kr2 = caps[k].getBoundingClientRect();
+        var kx = kr2.left + kr2.width / 2, ky = kr2.top + kr2.height / 2;
+        kpXY.push({x:Math.round(kx * 100) / 100, y:Math.round(ky * 100) / 100});
+        var hit = document.elementFromPoint(kx, ky);
+        if (!hit || !(hit === caps[k] || caps[k].contains(hit))){ kp = false; }
+      }
+      checks.keypoints = kp;
+      checks.kpXY = kpXY;
+    }
+    checks.details = details.join(';');
+    var pass = checks.geometry && checks.glyph && checks.point &&
+               (state !== 'failed' || checks.keypoints);
+    post({type:'audit_result', pass:pass, state:state, checks:checks,
+          env:{innerWidth:window.innerWidth, innerHeight:window.innerHeight,
+               dpr:window.devicePixelRatio,
+               rect:{w:Math.round(r.width * 100) / 100, h:Math.round(r.height * 100) / 100},
+               line:(state === 'failed' ? failText.textContent : '')}});
+  }
+
+  window.chrome.webview.addEventListener('message', function(ev){
+    var m = ev.data;
+    if (typeof m === 'string'){ try{ m = JSON.parse(m); }catch(e){ return; } }
+    if (!m) return;
+    if (m.kind === 'state'){ applyState(m); }
+    else if (m.kind === 'cmd' && m.cmd === 'audit'){ audit(); }
+  });
+
+  document.getElementById('keyEnter').addEventListener('click', function(ev){
+    ev.stopPropagation();
+    post({type:'intent', name:'try_again'});
+  });
+  document.getElementById('keyEsc').addEventListener('click', function(ev){
+    ev.stopPropagation();
+    post({type:'intent', name:'dismiss'});
+  });
+  cap.addEventListener('click', function(){
+    // A click anywhere else on the capsule deliberately does
+    // nothing (defect pass F9 doctrine, kept): the host logs
+    // the tap and takes no action.
+    post({type:'intent', name:'tap', state:state});
+  });
+  document.addEventListener('contextmenu', function(ev){ ev.preventDefault(); });
+
+  paintMeter();
+  post({type:'ready', page:'capsule'});
+})();
+</script>
+<script>
+window.addEventListener('load', () => {
+  setTimeout(() => {
+    post({type:'ready', page:'capsule-clamp'});
+    applyState({kind:'state', seq: 999, phase:'failed',
+      failure_line:'Not delivered. Open Past dictations to recover.', take_id:'clamp',
+      theme:{key:'clamp-light', surface:'#ffffff', ink:'#1b1b1b', muted:'#5d5d5d',
+        border:'#cfcfcf', accent:'#005fb8', accent_rgb:'0, 95, 184',
+        ok:'#2e7d52', bad:'#c42b1c', mic:'#4d4d4d', work_tick:'#9db8cf',
+        kbd_bg:'#f9f9f9', shadow:'0 10px 32px rgba(10,14,20,.28),0 2px 8px rgba(10,14,20,.18)'}});
+  }, 60);
+});
+</script>
+</body>
+</html>

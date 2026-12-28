@@ -1,0 +1,458 @@
+{
+ "prep_cases": [
+  {
+   "name": "quiet_tail",
+   "file": "quiet_tail.bin",
+   "n": 48000,
+   "trimmed_end": 48000,
+   "legacy_end": 18784,
+   "padded_len": 56000,
+   "sentence_end": null
+  },
+  {
+   "name": "digital_silence",
+   "file": "digital_silence.bin",
+   "n": 64000,
+   "trimmed_end": 18784,
+   "legacy_end": 18784,
+   "padded_len": 26784,
+   "sentence_end": null
+  },
+  {
+   "name": "soft_sentence",
+   "file": "soft_sentence.bin",
+   "n": 399616,
+   "trimmed_end": 399616,
+   "legacy_end": 346464,
+   "padded_len": 407616,
+   "sentence_end": null
+  },
+  {
+   "name": "soft_final_word",
+   "file": "soft_final_word.bin",
+   "n": 46400,
+   "trimmed_end": 46400,
+   "legacy_end": 24928,
+   "padded_len": 54400,
+   "sentence_end": null
+  },
+  {
+   "name": "long_quiet_tail",
+   "file": "long_quiet_tail.bin",
+   "n": 1600000,
+   "trimmed_end": 1282656,
+   "legacy_end": 1122656,
+   "padded_len": 1290656,
+   "sentence_end": null
+  },
+  {
+   "name": "long_soft_sentence",
+   "file": "long_soft_sentence.bin",
+   "n": 1552256,
+   "trimmed_end": 1320000,
+   "legacy_end": 1242976,
+   "padded_len": 1328000,
+   "sentence_end": 1312256
+  },
+  {
+   "name": "all_silence",
+   "file": "all_silence.bin",
+   "n": 16000,
+   "trimmed_end": 2400,
+   "legacy_end": 2400,
+   "padded_len": 10400,
+   "sentence_end": null
+  },
+  {
+   "name": "speech_to_end",
+   "file": "speech_to_end.bin",
+   "n": 24000,
+   "trimmed_end": 24000,
+   "legacy_end": 24000,
+   "padded_len": 32000,
+   "sentence_end": null
+  },
+  {
+   "name": "uniform",
+   "file": "uniform.bin",
+   "n": 32000,
+   "trimmed_end": 32000,
+   "legacy_end": 32000,
+   "padded_len": 40000,
+   "sentence_end": null
+  },
+  {
+   "name": "short",
+   "file": "short.bin",
+   "n": 1600,
+   "trimmed_end": 1600,
+   "legacy_end": 1600,
+   "padded_len": 9600,
+   "sentence_end": null
+  },
+  {
+   "name": "padding_wrap",
+   "file": "padding_wrap.bin",
+   "n": 40000,
+   "trimmed_end": 40000,
+   "legacy_end": 10592,
+   "padded_len": 48000,
+   "sentence_end": null
+  },
+  {
+   "name": "empty",
+   "file": "empty.bin",
+   "n": 0,
+   "trimmed_end": 0,
+   "legacy_end": 0,
+   "padded_len": 0,
+   "sentence_end": null
+  },
+  {
+   "name": "legacy_shape_speech_room",
+   "file": "legacy_shape_speech_room.bin",
+   "n": 32000,
+   "trimmed_end": 32000,
+   "legacy_end": 32000,
+   "padded_len": 40000,
+   "sentence_end": null
+  }
+ ],
+ "guard_cases": [
+  {
+   "name": "synth_silence_1s",
+   "speech_s": 1.0,
+   "n": 16000
+  },
+  {
+   "name": "synth_loud_1s",
+   "speech_s": 0.99,
+   "n": 16000
+  },
+  {
+   "name": "synth_half_loud",
+   "speech_s": 0.51,
+   "n": 16000
+  },
+  {
+   "name": "synth_tiny_100",
+   "speech_s": 0.00625,
+   "n": 100
+  },
+  {
+   "name": "synth_room_2s",
+   "speech_s": 2.0,
+   "n": 32000
+  },
+  {
+   "name": "take-1-20261104-220725",
+   "speech_s": 3.6599999999999997,
+   "n": 166400
+  },
+  {
+   "name": "take-10-20261104-222815",
+   "speech_s": 6.87,
+   "n": 219200
+  },
+  {
+   "name": "take-11-20261104-222934",
+   "speech_s": 13.709999999999999,
+   "n": 483200
+  },
+  {
+   "name": "take-12-20261104-223005",
+   "speech_s": 2.6399999999999997,
+   "n": 108800
+  },
+  {
+   "name": "take-13-20261104-223044",
+   "speech_s": 3.33,
+   "n": 107200
+  },
+  {
+   "name": "take-14-20261104-223511",
+   "speech_s": 14.19,
+   "n": 430400
+  },
+  {
+   "name": "take-15-20261104-223714",
+   "speech_s": 17.64,
+   "n": 784000
+  },
+  {
+   "name": "take-16-20261104-223811",
+   "speech_s": 4.74,
+   "n": 182400
+  },
+  {
+   "name": "take-17-20261104-223929",
+   "speech_s": 21.4,
+   "n": 342400
+  },
+  {
+   "name": "take-18-20261104-224318",
+   "speech_s": 84.6,
+   "n": 3393600
+  },
+  {
+   "name": "take-19-20261104-224615",
+   "speech_s": 7.109999999999999,
+   "n": 248000
+  },
+  {
+   "name": "take-2-20261104-220744",
+   "speech_s": 4.71,
+   "n": 147200
+  },
+  {
+   "name": "take-20-20261104-225612",
+   "speech_s": 0.09,
+   "n": 888000
+  },
+  {
+   "name": "take-21-20261104-231859",
+   "speech_s": 12.48,
+   "n": 363200
+  },
+  {
+   "name": "take-22-20261104-232821",
+   "speech_s": 14.729999999999999,
+   "n": 513600
+  },
+  {
+   "name": "take-23-20261104-233155",
+   "speech_s": 12.6,
+   "n": 436800
+  },
+  {
+   "name": "take-24-20261104-233720",
+   "speech_s": 35.94,
+   "n": 1070400
+  },
+  {
+   "name": "take-25-20261104-233743",
+   "speech_s": 6.0,
+   "n": 233600
+  },
+  {
+   "name": "take-26-20261104-233914",
+   "speech_s": 6.45,
+   "n": 219200
+  },
+  {
+   "name": "take-27-20261104-234140",
+   "speech_s": 2.88,
+   "n": 102400
+  },
+  {
+   "name": "take-28-20261104-234247",
+   "speech_s": 5.279999999999999,
+   "n": 193600
+  },
+  {
+   "name": "take-29-20261104-234349",
+   "speech_s": 14.25,
+   "n": 758400
+  },
+  {
+   "name": "take-3-20261104-220921",
+   "speech_s": 7.35,
+   "n": 217600
+  },
+  {
+   "name": "take-30-20261104-234844",
+   "speech_s": 2.67,
+   "n": 142400
+  },
+  {
+   "name": "take-31-20261104-234909",
+   "speech_s": 1.02,
+   "n": 62400
+  },
+  {
+   "name": "take-32-20261104-235017",
+   "speech_s": 3.5999999999999996,
+   "n": 139200
+  },
+  {
+   "name": "take-33-20261104-235313",
+   "speech_s": 0.84,
+   "n": 41600
+  },
+  {
+   "name": "take-34-20261104-235440",
+   "speech_s": 1.7999999999999998,
+   "n": 76800
+  },
+  {
+   "name": "take-35-20261104-235626",
+   "speech_s": 6.779999999999999,
+   "n": 339200
+  },
+  {
+   "name": "take-36-20261104-235642",
+   "speech_s": 4.5,
+   "n": 169600
+  },
+  {
+   "name": "take-37-20261104-235833",
+   "speech_s": 2.4,
+   "n": 105600
+  },
+  {
+   "name": "take-38-20261105-000007",
+   "speech_s": 4.32,
+   "n": 195200
+  },
+  {
+   "name": "take-39-20261105-000433",
+   "speech_s": 32.76,
+   "n": 1124800
+  },
+  {
+   "name": "take-4-20261104-221410",
+   "speech_s": 0.03,
+   "n": 16000
+  },
+  {
+   "name": "take-40-20261105-000540",
+   "speech_s": 11.879999999999999,
+   "n": 464000
+  },
+  {
+   "name": "take-41-20261105-000617",
+   "speech_s": 6.1499999999999995,
+   "n": 196800
+  },
+  {
+   "name": "take-42-20261105-000721",
+   "speech_s": 17.97,
+   "n": 614400
+  },
+  {
+   "name": "take-43-20261105-000743",
+   "speech_s": 5.16,
+   "n": 164800
+  },
+  {
+   "name": "take-44-20261105-000951",
+   "speech_s": 5.25,
+   "n": 240000
+  },
+  {
+   "name": "take-45-20261105-001051",
+   "speech_s": 4.9799999999999995,
+   "n": 144000
+  },
+  {
+   "name": "take-46-20261105-001158",
+   "speech_s": 12.6,
+   "n": 500800
+  },
+  {
+   "name": "take-47-20261105-001227",
+   "speech_s": 0.8,
+   "n": 12800
+  },
+  {
+   "name": "take-48-20261105-001240",
+   "speech_s": 4.8,
+   "n": 195200
+  },
+  {
+   "name": "take-49-20261105-001327",
+   "speech_s": 9.09,
+   "n": 360000
+  },
+  {
+   "name": "take-5-20261104-221412",
+   "speech_s": 0.18,
+   "n": 30400
+  },
+  {
+   "name": "take-50-20261105-001437",
+   "speech_s": 21.0,
+   "n": 816000
+  },
+  {
+   "name": "take-51-20261105-001549",
+   "speech_s": 8.969999999999999,
+   "n": 532800
+  },
+  {
+   "name": "take-52-20261105-001628",
+   "speech_s": 6.21,
+   "n": 225600
+  },
+  {
+   "name": "take-53-20261105-002118",
+   "speech_s": 2.4899999999999998,
+   "n": 136000
+  },
+  {
+   "name": "take-54-20261105-002143",
+   "speech_s": 7.89,
+   "n": 348800
+  },
+  {
+   "name": "take-55-20261105-002208",
+   "speech_s": 2.5,
+   "n": 40000
+  },
+  {
+   "name": "take-56-20261105-002220",
+   "speech_s": 2.6399999999999997,
+   "n": 139200
+  },
+  {
+   "name": "take-57-20261105-002647",
+   "speech_s": 11.07,
+   "n": 352000
+  },
+  {
+   "name": "take-58-20261105-002704",
+   "speech_s": 4.9799999999999995,
+   "n": 187200
+  },
+  {
+   "name": "take-59-20261105-002730",
+   "speech_s": 1.5,
+   "n": 59200
+  },
+  {
+   "name": "take-6-20261104-221436",
+   "speech_s": 10.02,
+   "n": 355200
+  },
+  {
+   "name": "take-60-20261105-002747",
+   "speech_s": 3.8699999999999997,
+   "n": 107200
+  },
+  {
+   "name": "take-61-20261105-002817",
+   "speech_s": 6.8999999999999995,
+   "n": 201600
+  },
+  {
+   "name": "take-62-20261105-003140",
+   "speech_s": 5.97,
+   "n": 230400
+  },
+  {
+   "name": "take-7-20261104-221905",
+   "speech_s": 9.24,
+   "n": 323200
+  },
+  {
+   "name": "take-8-20261104-222040",
+   "speech_s": 1.98,
+   "n": 83200
+  },
+  {
+   "name": "take-9-20261104-222315",
+   "speech_s": 9.719999999999999,
+   "n": 331200
+  }
+ ]
+}

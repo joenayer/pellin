@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pellin - My words</title>
+<style>
+  :root{
+    --sheet-bg:#f9f9f9; --surface:#ffffff; --ink:#1b1b1b; --muted:#5d5d5d;
+    --border:#e2e2e2; --border-strong:#cfcfcf; --accent:#005fb8; --accent-rgb:0,95,184;
+    --ok:#2e7d52; --bad:#c42b1c; --sel-bg:#e9f2fb;
+    --shadow:0 10px 32px rgba(10,14,20,.28),0 2px 8px rgba(10,14,20,.18);
+    --font:"Segoe UI",system-ui,sans-serif;
+  }
+  @font-face{
+    font-family:"Atkinson Hyperlegible Next";
+    src:url("https://media.pellin.invalid/font/atkinson.ttf") format("truetype");
+    font-weight:400;
+  }
+  @font-face{
+    font-family:"Atkinson Hyperlegible Next";
+    src:url("https://media.pellin.invalid/font/atkinson-semibold.ttf") format("truetype");
+    font-weight:600;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    font-family:var(--font);color:var(--ink);
+    background:transparent;overflow:hidden;
+    -webkit-user-select:none;user-select:none;cursor:default;
+  }
+  .pad{position:absolute;inset:24px}
+  .sheet{
+    position:absolute;inset:0;background:var(--sheet-bg);
+    border:1px solid var(--border-strong);border-radius:8px;box-shadow:var(--shadow);
+    display:flex;flex-direction:column;overflow:hidden;
+  }
+  /* header */
+  .shead{display:flex;align-items:center;gap:9px;padding:11px 12px 9px 14px;flex:none}
+  .shead img{width:20px;height:20px;flex:none}
+  .shead .t1{font-size:13px;font-weight:600;line-height:1.15;white-space:nowrap}
+  .shead .t2{font-size:12px;color:var(--muted);line-height:1.15;white-space:nowrap}
+  .shead .sp{flex:1}
+  .xbtn{
+    width:26px;height:26px;flex:none;display:flex;align-items:center;justify-content:center;
+    background:transparent;border:1px solid transparent;border-radius:4px;cursor:pointer;color:var(--ink);
+  }
+  .xbtn:hover{border-color:var(--border-strong)}
+  .xbtn svg{display:block}
+  /* tabs */
+  .tabs{display:flex;gap:2px;padding:0 10px;border-bottom:1px solid var(--border);flex:none}
+  .tab{
+    font-size:12.5px;padding:6px 10px 7px;color:var(--muted);cursor:pointer;
+    border-bottom:2px solid transparent;white-space:nowrap;background:none;border-top:0;border-left:0;border-right:0;
+    font-family:inherit;
+  }
+  .tab.on{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
+  /* teach row: a SIBLING above the list (PLAN 2.3) - it can
+     never sit inside the scroll region, so the O1 geometry
+     (a row growing into its neighbour) is structurally
+     impossible here. */
+  .teach{display:flex;gap:7px;padding:10px 12px 2px;flex:none}
+  .teach input{
+    flex:1;min-width:0;font:inherit;font-size:13px;color:var(--ink);
+    background:var(--surface);border:1px solid var(--border-strong);border-radius:4px;
+    padding:7px 9px;outline:none;
+  }
+  .teach input:focus{border-color:var(--accent)}
+  .abtn{
+    font:inherit;font-size:12.5px;padding:6px 12px;border-radius:4px;cursor:pointer;
+    border:1px solid var(--border-strong);background:var(--sheet-bg);color:var(--ink);white-space:nowrap;
+  }
+  .abtn:hover:not(:disabled){border-color:var(--muted)}
+  .abtn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  .abtn.primary:hover:not(:disabled){border-color:var(--accent);filter:brightness(1.1)}
+  /* word list */
+  .wlist{flex:1;overflow-y:auto;padding:6px;min-height:0}
+  .wrow{
+    display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:5px;
+    border:1px solid transparent;
+  }
+  .wrow:hover{background:var(--surface)}
+  .wword{flex:1;min-width:0;font-size:13px;line-height:1.35;overflow-wrap:break-word;word-break:break-word}
+  .wrow .abtn{flex:none;padding:4px 10px;font-size:12px}
+  .wempty{padding:22px 14px;text-align:center;color:var(--muted);font-size:13px;line-height:1.5}
+  /* status */
+  .sstat{
+    padding:5px 14px 10px;font-size:12px;color:var(--muted);flex:none;line-height:1.35;min-height:16px;
+  }
+</style>
+</head>
+<body>
+<div class="pad"><div class="sheet" id="sheet">
+  <div class="shead">
+    <img id="brand" src="https://media.pellin.invalid/brand.png" alt="" onerror="this.style.display='none'">
+    <div><div class="t1">Pellin</div><div class="t2">My words</div></div>
+    <div class="sp"></div>
+    <button class="xbtn" id="btnClose" title="Close (Esc)" aria-label="Close">
+      <svg width="11" height="11" viewBox="0 0 11 11"><path d="M1 1 L10 10 M10 1 L1 10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <div class="tabs">
+    <button class="tab" id="tabTakes">Past dictations</button>
+    <button class="tab on" id="tabWords">My words</button>
+  </div>
+  <div class="teach">
+    <input id="teachIn" type="text" spellcheck="false" autocomplete="off"
+      placeholder="Teach a word &#8212; a name, a product, a place">
+    <button class="abtn primary" id="btnAdd">Add word</button>
+  </div>
+  <div class="wlist" id="wlist"></div>
+  <div class="sstat" id="sstat"></div>
+</div></div>
+<script>
+"use strict";
+/* Pellin My words sheet (Job 4 slice 4). The host owns the
+   dictionary file; this page renders what the host pushes and
+   reports intents. Words save through the pair's existing
+   dictionary path - this page never touches the file itself,
+   and its copy claims nothing about what the engine does with
+   the words (that is the engine's business, gated elsewhere). */
+var words = [], statusText = "", statusHold = false, expectedWidth = 380;
+var $ = function(id){ return document.getElementById(id); };
+var listEl = $("wlist"), statEl = $("sstat"), teachEl = $("teachIn");
+
+function post(o){ try{ chrome.webview.postMessage(JSON.stringify(o)); }catch(e){} }
+function esc(s){ return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+function setStatus(txt, hold){
+  statusText = txt; statusHold = !!hold; statEl.textContent = txt;
+  post({type:"status", text:txt});
+}
+function ambient(){
+  return words.length ? (words.length + (words.length===1?" word":" words")) : "No words yet.";
+}
+function render(){
+  var h = "";
+  if(!words.length){
+    h = '<div class="wempty">No words yet. Words you teach Pellin are kept here.</div>';
+  }
+  for(var i=0;i<words.length;i++){
+    h += '<div class="wrow" data-i="'+words[i].i+'"><span class="wword">'+esc(words[i].word)+'</span>'+
+         '<button class="abtn" data-remove="'+words[i].i+'">Remove word</button></div>';
+  }
+  listEl.innerHTML = h;
+  var btns = listEl.querySelectorAll("[data-remove]");
+  for(var r=0;r<btns.length;r++){
+    btns[r].addEventListener("click", function(){
+      post({type:"intent", intent:"remove_word", index:parseInt(this.getAttribute("data-remove"),10)});
+    });
+  }
+  if(!statusHold) setStatus(ambient(), false);
+}
+function findWord(w){
+  var lw = w.toLowerCase();
+  for(var i=0;i<words.length;i++) if(words[i].word.toLowerCase()===lw) return words[i];
+  return null;
+}
+function tryAdd(){
+  var w = teachEl.value.trim();
+  if(!w){ setStatus("Type a word first.", true); teachEl.focus(); return; }
+  if(findWord(w)){ setStatus('"'+w+'" is already in My words.', true); return; }
+  post({type:"intent", intent:"add_word", text:w});
+  teachEl.value = "";
+  teachEl.focus();
+}
+$("btnAdd").addEventListener("click", tryAdd);
+$("btnClose").addEventListener("click", function(){ post({type:"intent", intent:"close_sheet"}); });
+$("tabTakes").addEventListener("click", function(){ post({type:"intent", intent:"open_takes"}); });
+$("tabWords").addEventListener("click", function(){});
+teachEl.addEventListener("keydown", function(e){ if(e.key==="Enter"){ tryAdd(); e.preventDefault(); } });
+document.addEventListener("keydown", function(e){
+  if(e.key==="Escape"){ post({type:"intent", intent:"close_sheet"}); e.preventDefault(); }
+});
+/* Section 3(a): the host owns context menus - edit fields get
+   the native edit menu from the host's ContextMenuRequested
+   handler; every other target gets none. The page does not
+   suppress the event, or the host could not shape it. */
+
+function applyTheme(th){
+  if(!th) return; var r = document.documentElement.style;
+  var map = {"sheet_bg":"--sheet-bg","surface":"--surface","ink":"--ink","muted":"--muted",
+    "border":"--border","border_strong":"--border-strong","accent":"--accent","ok":"--ok",
+    "bad":"--bad","sel_bg":"--sel-bg","shadow":"--shadow"};
+  for(var k in map) if(th[k]) r.setProperty(map[k], th[k]);
+  if(th.accent_rgb) r.setProperty("--accent-rgb", th.accent_rgb);
+}
+function applyFont(on){
+  document.documentElement.style.setProperty("--font",
+    on ? '"Atkinson Hyperlegible Next","Segoe UI",sans-serif' : '"Segoe UI",system-ui,sans-serif');
+}
+
+/* -------- P-OVERLAP (a) self-audit: geometry + glyph + point.
+   Ellipsis Inventory for this view: NO member class may
+   ellipsize. A long word wraps (break-word) inside its row;
+   the teach row is a sibling above the list, never in it. */
+function audit(){
+  var checks = [];
+  function ck(name, pass, detail){ checks.push({name:name, pass:!!pass, detail:detail||""}); }
+  function fits(el){ return el.scrollWidth <= el.clientWidth+1 && el.scrollHeight <= el.clientHeight+1; }
+  function inside(inner, outer){
+    return inner.left >= outer.left-1 && inner.right <= outer.right+1 &&
+           inner.top >= outer.top-1 && inner.bottom <= outer.bottom+1;
+  }
+  function atPoint(el){
+    var r = el.getBoundingClientRect();
+    if(r.width===0 || r.height===0) return false;
+    var hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
+    return hit === el || el.contains(hit);
+  }
+  function atPointXY(el, x, y){
+    var hit = document.elementFromPoint(x, y);
+    return hit === el || el.contains(hit);
+  }
+  function visPoint(el, clip){
+    var r = el.getBoundingClientRect();
+    var x = r.left + r.width/2;
+    var y = Math.max(clip.top+3, Math.min(clip.bottom-3, r.top + r.height/2));
+    return [Math.round(x), Math.round(y)];
+  }
+  var sheet = $("sheet"), sr = sheet.getBoundingClientRect();
+  ck("sheet is the token width ("+expectedWidth+" CSS px)", Math.abs(Math.round(sr.width) - expectedWidth) <= 1, "borderBoxWidth="+Math.round(sr.width));
+  ck("sheet inside window", inside(sr, {left:0, top:0, right:window.innerWidth, bottom:window.innerHeight}), Math.round(sr.width)+"x"+Math.round(sr.height));
+  var teach = document.querySelector(".teach"), tr = teach.getBoundingClientRect();
+  var lr = listEl.getBoundingClientRect();
+  ck("teach row is a sibling above the list (no overlap)", tr.bottom <= lr.top+1, "teachBottom="+Math.round(tr.bottom)+" listTop="+Math.round(lr.top));
+  ck("teach input inside sheet", inside(teachEl.getBoundingClientRect(), sr), "");
+  ck("teach input text fits (glyph)", fits(teachEl), "val="+teachEl.value.slice(0,30));
+  ck("Add word button text fits (glyph)", fits($("btnAdd")), $("btnAdd").textContent);
+  var rows = listEl.querySelectorAll(".wrow");
+  var rowsIn = true, glyphBad = [];
+  for(var i=0;i<rows.length;i++){
+    var r = rows[i].getBoundingClientRect();
+    if(r.left < lr.left-1 || r.right > lr.right+1) rowsIn = false;
+    var w = rows[i].querySelector(".wword"), b = rows[i].querySelector("[data-remove]");
+    if(w && !fits(w)) glyphBad.push("word:"+w.textContent.slice(0,24));
+    if(w && b && (w.getBoundingClientRect().right > b.getBoundingClientRect().left+1)) glyphBad.push("word-over-button:"+w.textContent.slice(0,24));
+    if(b && !fits(b)) glyphBad.push("button:"+rows[i].getAttribute("data-i"));
+  }
+  ck("every row inside the list horizontally", rowsIn, rows.length+" rows");
+  ck("glyph layer: every word fully readable, none under its button", glyphBad.length===0, glyphBad.join(","));
+  var stR = statEl.getBoundingClientRect();
+  ck("status line inside sheet", inside(stR, sr), "");
+  ck("status text fits (glyph)", fits(statEl), statEl.textContent.slice(0,40));
+  var btns = ["btnAdd","btnClose","tabTakes","tabWords"];
+  for(i=0;i<btns.length;i++) ck("element-at-point: "+btns[i], atPoint($(btns[i])), "");
+  ck("element-at-point: teach input", atPoint(teachEl), "");
+  var firstVis = null;
+  for(i=0;i<rows.length;i++){
+    var vr = rows[i].getBoundingClientRect();
+    if(Math.min(vr.bottom, lr.bottom) - Math.max(vr.top, lr.top) >= 2){ firstVis = rows[i]; break; }
+  }
+  if(firstVis){
+    var rb = firstVis.querySelector("[data-remove]");
+    ck("element-at-point: first visible row's Remove word", atPoint(rb), "");
+    var fp = visPoint(firstVis, lr);
+    ck("element-at-point: first visible row", atPointXY(firstVis, fp[0], fp[1]), "at="+fp[0]+","+fp[1]);
+  } else ck("element-at-point: first visible row's Remove word", rows.length===0, "no visible row");
+  var pass = true; for(i=0;i<checks.length;i++) if(!checks[i].pass) pass = false;
+  function ctr(el){ var b = el.getBoundingClientRect(); return [Math.round(b.left + b.width/2), Math.round(b.top + b.height/2)]; }
+  var kp = { close:ctr($("btnClose")), add:ctr($("btnAdd")), teach:ctr(teachEl),
+    tabTakes:ctr($("tabTakes")), tabWords:ctr($("tabWords")), rows:{} };
+  for(i=0;i<rows.length;i++){
+    var rr = rows[i].getBoundingClientRect();
+    if(Math.min(rr.bottom, lr.bottom) - Math.max(rr.top, lr.top) >= 2){
+      var bb = rows[i].querySelector("[data-remove]").getBoundingClientRect();
+      kp.rows[rows[i].getAttribute("data-i")] = [Math.round(bb.left + bb.width/2), Math.round(bb.top + bb.height/2)];
+    }
+  }
+  post({type:"audit_result", page:"words", pass:pass, checks:checks, kp:kp,
+        dpr:window.devicePixelRatio||1, count:words.length, status:statusText,
+        font:getComputedStyle(document.body).fontFamily});
+}
+
+if(window.chrome && chrome.webview){
+  chrome.webview.addEventListener("message", function(e){
+    var m = e.data; if(!m) return;
+    if(m.kind==="words"){
+      if(m.sheet_width) expectedWidth = m.sheet_width;
+      applyTheme(m.theme);
+      applyFont(!!m.legibility_font);
+      words = m.words || [];
+      render();
+    } else if(m.kind==="status"){
+      setStatus(m.text||"", true);
+    } else if(m.kind==="cmd"){
+      if(m.cmd==="audit") audit();
+    }
+  });
+  post({type:"ready", view:"words"});
+}
+render();
+</script>
+</body>
+</html>

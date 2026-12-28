@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pellin - takes overlay fixture (must fail)</title>
+<style>
+  :root{ --sheet-bg:#f9f9f9; --surface:#ffffff; --ink:#1b1b1b; --muted:#5d5d5d;
+    --border:#e2e2e2; --border-strong:#cfcfcf; --accent:#005fb8; --ok:#2e7d52; --bad:#c42b1c; --sel-bg:#e9f2fb;
+    --shadow:0 10px 32px rgba(10,14,20,.28),0 2px 8px rgba(10,14,20,.18); }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{font-family:"Segoe UI",system-ui,sans-serif;color:var(--ink);background:transparent;overflow:hidden;-webkit-user-select:none;user-select:none}
+  .pad{position:absolute;inset:24px}
+  .sheet{position:absolute;inset:0;background:var(--sheet-bg);border:1px solid var(--border-strong);border-radius:8px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden}
+  .shead{display:flex;align-items:center;gap:9px;padding:11px 12px 9px 14px;flex:none}
+  .shead .t1{font-size:13px;font-weight:600;line-height:1.15}
+  .shead .t2{font-size:12px;color:var(--muted);line-height:1.15}
+  .shead .sp{flex:1}
+  .hbtn{font:inherit;font-size:12px;background:transparent;border:1px solid var(--border-strong);border-radius:4px;padding:4px 10px}
+  .tabs{display:flex;gap:2px;padding:0 10px;border-bottom:1px solid var(--border);flex:none}
+  .tab{font-size:12.5px;padding:6px 10px 7px;color:var(--muted);border-bottom:2px solid transparent}
+  .tab.on{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
+  .tlist{flex:1;overflow-y:auto;padding:6px;min-height:0}
+  .trow{display:flex;gap:8px;padding:7px 8px;border-radius:5px;align-items:flex-start;border:1px solid transparent}
+  .trow.sel{background:var(--sel-bg);border-color:var(--border)}
+  .tmark{flex:none;width:16px;text-align:center;font-size:12px;line-height:1.35;color:var(--ok)}
+  .tmain{flex:1;min-width:0}
+  .tmeta{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
+  .ttext{font-size:13px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .trow.sel .ttext{white-space:normal;overflow:visible}
+  .sa{display:flex;gap:7px;padding:9px 12px 4px;flex:none}
+  .abtn{font:inherit;font-size:12.5px;padding:6px 12px;border-radius:4px;border:1px solid var(--border-strong);background:var(--sheet-bg)}
+  .abtn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  .sstat{padding:5px 14px 10px;font-size:12px;color:var(--muted);flex:none;line-height:1.35;min-height:16px}
+  /* THE DEFECT (adversarial mis-layering, deliberately
+     reproduced): an invisible overlay across the whole sheet
+     swallows every hit test. The audit's element-at-point
+     layer MUST fail this page. */
+  #evil{position:absolute;inset:0;z-index:50;background:rgba(0,0,0,0)}
+</style>
+</head>
+<body>
+<div class="pad"><div class="sheet" id="sheet">
+  <div class="shead"><div><div class="t1">Pellin</div><div class="t2">Past dictations</div></div><div class="sp"></div><button class="hbtn" id="btnRefresh">Refresh</button></div>
+  <div class="tabs"><div class="tab on" id="tabTakes">Past dictations</div><div class="tab" id="tabWords">My words</div></div>
+  <div class="tlist" id="tlist">
+    <div class="trow sel" data-id="ovl-1"><span class="tmark">&#10003;</span><div class="tmain">
+      <div class="tmeta">09:12 &#183; 23 words &#183; Delivered</div>
+      <div class="ttext">Quick note to self, pick up the keys from the front desk before five and remind Maya about the dentist on Thursday.</div>
+    </div></div>
+    <div class="trow" data-id="ovl-2"><span class="tmark">&#10003;</span><div class="tmain">
+      <div class="tmeta">09:05 &#183; 12 words &#183; Delivered</div>
+      <div class="ttext">Second row under the overlay, equally unreachable.</div>
+    </div></div>
+  </div>
+  <div class="sa"><button class="abtn" id="btnCopy">Copy</button><button class="abtn primary" id="btnPaste">Paste</button><button class="abtn" id="btnRetry">Try again</button><button class="abtn" id="btnPlay">Play</button></div>
+  <div class="sstat" id="sstat">Delivered &#183; 23 words &#183; the recording is kept.</div>
+  <div id="evil"></div>
+</div></div>
+<script>
+"use strict";
+function post(o){ try{ chrome.webview.postMessage(JSON.stringify(o)); }catch(e){} }
+function audit(){
+  var checks = [];
+  function ck(n,p,d){ checks.push({name:n, pass:!!p, detail:d||""}); }
+  function fits(el){ return el.scrollWidth <= el.clientWidth+1 && el.scrollHeight <= el.clientHeight+1; }
+  function atPoint(el){ var r = el.getBoundingClientRect(); if(!r.width||!r.height) return false;
+    var hit = document.elementFromPoint(r.left+r.width/2, r.top+r.height/2); return hit===el || el.contains(hit); }
+  var sheet = document.getElementById("sheet");
+  ck("sheet is the token width (380 CSS px)", Math.abs(Math.round(sheet.getBoundingClientRect().width)-380)<=1, "borderBoxWidth="+Math.round(sheet.getBoundingClientRect().width));
+  var tx = document.querySelector(".trow.sel .ttext");
+  ck("glyph layer: selected transcript fully readable", fits(tx), "scrollH="+tx.scrollHeight+" clientH="+tx.clientHeight);
+  var btns = ["btnCopy","btnPaste","btnRetry","btnPlay","btnRefresh"];
+  for(var i=0;i<btns.length;i++) ck("element-at-point: "+btns[i], atPoint(document.getElementById(btns[i])), "");
+  var row = document.querySelector(".trow");
+  ck("element-at-point: first row", atPoint(row), "");
+  var pass = true; for(var i=0;i<checks.length;i++) if(!checks[i].pass) pass = false;
+  post({type:"audit_result", page:"takes-overlay", pass:pass, checks:checks, dpr:window.devicePixelRatio||1});
+}
+if(window.chrome && chrome.webview){
+  chrome.webview.addEventListener("message", function(e){ if(e.data && e.data.kind==="cmd" && e.data.cmd==="audit") audit(); });
+  post({type:"ready"});
+}
+</script>
+</body>
+</html>

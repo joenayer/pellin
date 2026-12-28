@@ -1,0 +1,13 @@
+[package]
+name = "pellin-common"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Shared file formats between pellin-engine and pellin-companion: config, take store, engine state, commands, corrections. The two processes never call each other; they meet only in these files."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

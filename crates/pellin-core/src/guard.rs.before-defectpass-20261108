@@ -1,0 +1,125 @@
+//! Plausibility guard — the production guard measure, ported.
+//!
+//! The measure itself is production's, copied verbatim into the
+//! nightly replay from the Lane 3 bakeoff / flowd: speech-active
+//! seconds from 30 ms frames (480 samples at 16 kHz), a frame
+//! counting as speech when its RMS, normalised by 32768, reaches
+//! 0.004 — with a whole-duration fallback when no frame qualifies
+//! (a fully silent or sub-frame take measures as its full length,
+//! so its density comes out low rather than undefined). A decode
+//! is plausible when its word density reaches
+//! [`DENSITY_FLOOR`] words per speech-active second.
+//!
+//! The rescue selection mirrors the nightly replay's candidate
+//! logic: when the primary decode is implausible, the densest
+//! *acceptable* alternative (one that itself clears the floor)
+//! takes its place; when nothing clears the floor, the primary
+//! stands and the outcome is flagged implausible. At a fixed
+//! speech-active denominator, densest == most words.
+//!
+//! Word counting is whitespace splitting, like Python's
+//! `len(text.split())` in the replay (Unicode whitespace classes
+//! differ at the margins; immaterial for a density measure).
+
+/// Speech frame: 30 ms at 16 kHz (production `_SPEECH_FRAME_SAMPLES`).
+const SPEECH_FRAME_SAMPLES: usize = 480;
+/// Normalised-RMS speech threshold (production `_SPEECH_FRAME_RMS`).
+const SPEECH_FRAME_RMS: f64 = 0.004;
+const SAMPLE_RATE: f64 = 16000.0;
+
+/// The density floor, words per speech-active second.
+pub const DENSITY_FLOOR: f64 = 0.8;
+
+/// Speech-active seconds of a take, exactly as production
+/// measures it (float64 frame RMS over full frames only; the
+/// sub-frame remainder is ignored unless no frame qualifies).
+pub fn speech_active_seconds(samples: &[i16]) -> f64 {
+    let n = samples.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let frames = n / SPEECH_FRAME_SAMPLES;
+    if frames == 0 {
+        return n as f64 / SAMPLE_RATE;
+    }
+    let mut active = 0usize;
+    for f in 0..frames {
+        let seg = &samples[f * SPEECH_FRAME_SAMPLES..(f + 1) * SPEECH_FRAME_SAMPLES];
+        let mean: f64 =
+            seg.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / seg.len() as f64;
+        if mean.sqrt() / 32768.0 >= SPEECH_FRAME_RMS {
+            active += 1;
+        }
+    }
+    let seconds = active as f64 * (SPEECH_FRAME_SAMPLES as f64 / SAMPLE_RATE);
+    if seconds <= 0.0 {
+        return n as f64 / SAMPLE_RATE;
+    }
+    seconds
+}
+
+/// Words per speech-active second; 0 when there is no measurable
+/// speech (the replay's definition).
+pub fn word_density(words: usize, speech_s: f64) -> f64 {
+    if speech_s > 0.0 {
+        words as f64 / speech_s
+    } else {
+        0.0
+    }
+}
+
+/// Whether a decode of `words` words over `speech_s`
+/// speech-active seconds clears the density floor.
+pub fn is_plausible(words: usize, speech_s: f64) -> bool {
+    word_density(words, speech_s) >= DENSITY_FLOOR
+}
+
+fn word_count(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+/// The outcome of running the guard over a primary decode and
+/// its alternatives.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuardOutcome<'a> {
+    /// The text that stands after the guard.
+    pub text: &'a str,
+    /// True when an alternative replaced the primary.
+    pub rescued: bool,
+    /// True when the standing text clears the density floor.
+    pub plausible: bool,
+}
+
+/// Run the guard: keep a plausible primary; otherwise take the
+/// densest acceptable alternative; otherwise keep the primary,
+/// flagged implausible.
+pub fn guard_rescue<'a>(
+    primary: &'a str,
+    alternatives: &[&'a str],
+    speech_s: f64,
+) -> GuardOutcome<'a> {
+    if is_plausible(word_count(primary), speech_s) {
+        return GuardOutcome {
+            text: primary,
+            rescued: false,
+            plausible: true,
+        };
+    }
+    let best = alternatives
+        .iter()
+        .copied()
+        .filter(|t| is_plausible(word_count(t), speech_s))
+        .max_by_key(|t| word_count(t));
+    match best {
+        Some(text) => GuardOutcome {
+            text,
+            rescued: true,
+            plausible: true,
+        },
+        None => GuardOutcome {
+            text: primary,
+            rescued: false,
+            plausible: false,
+        },
+    }
+}

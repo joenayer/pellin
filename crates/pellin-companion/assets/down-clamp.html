@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pellin - down clamp fixture (must fail)</title>
+<style>
+  :root{ --sheet-bg:#f9f9f9; --surface:#ffffff; --ink:#1b1b1b; --muted:#5d5d5d;
+    --border:#e2e2e2; --border-strong:#cfcfcf; --accent:#005fb8; --ok:#2e7d52; --bad:#c42b1c; --sel-bg:#e9f2fb;
+    --shadow:0 10px 32px rgba(10,14,20,.28),0 2px 8px rgba(10,14,20,.18); }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{font-family:"Segoe UI",system-ui,sans-serif;color:var(--ink);background:transparent;overflow:hidden;-webkit-user-select:none;user-select:none}
+  .pad{position:absolute;inset:24px}
+  .sheet{position:absolute;inset:0;background:var(--sheet-bg);border:1px solid var(--border-strong);border-radius:8px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden}
+  .shead{display:flex;align-items:center;gap:9px;padding:11px 12px 9px 14px;flex:none}
+  .shead .t1{font-size:13px;font-weight:600;line-height:1.15;white-space:nowrap}
+  .shead .sp{flex:1}
+  .xbtn{width:26px;height:26px;flex:none;display:flex;align-items:center;justify-content:center;background:transparent;border:1px solid transparent;border-radius:4px;color:var(--ink)}
+  /* THE DEFECT (deliberate): the body is clamped to a fixed
+     30px height with overflow hidden - the second line is
+     cut mid-glyph. The audit's glyph layer MUST fail this
+     page on "body lines fully readable". */
+  .dbody{padding:4px 16px 6px;height:40px;overflow:hidden;flex:none}
+  .dbody p{margin:0 0 8px;font-size:14px;line-height:1.5}
+  .dbody p.dim{color:var(--muted);font-size:13px}
+  .dactions{display:flex;gap:8px;padding:8px 16px 14px;flex:none}
+  .btn{font:inherit;font-size:13.5px;height:32px;padding:0 14px;border-radius:4px;flex:1;border:1px solid var(--border-strong);background:var(--surface);color:var(--ink);display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  .sstat{padding:5px 14px 10px;font-size:12px;color:var(--muted);flex:none;line-height:1.35;min-height:16px}
+</style>
+</head>
+<body>
+<div class="pad"><div class="sheet" id="sheet">
+  <div class="shead">
+    <div class="t1" id="dtitle">Pellin isn&#8217;t running right</div>
+    <div class="sp"></div>
+    <button class="xbtn" id="btnClose" aria-label="Close">
+      <svg width="11" height="11" viewBox="0 0 11 11"><path d="M1 1 L10 10 M10 1 L1 10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <div class="dbody">
+    <p id="dline1">The part of Pellin that listens and writes has stopped.</p>
+    <p class="dim" id="dline2">Your past dictations and your words are safe on this computer. Nothing is lost.</p>
+  </div>
+  <div class="dactions">
+    <button type="button" class="btn primary" id="btnRestart">Restart Pellin</button>
+    <button type="button" class="btn" id="btnQuit">Quit</button>
+  </div>
+  <div class="sstat" id="sstat">The engine is stopped.</div>
+</div></div>
+<script>
+"use strict";
+function post(o){ try{ chrome.webview.postMessage(JSON.stringify(o)); }catch(e){} }
+function audit(){
+  var checks = [];
+  function ck(n,p,d){ checks.push({name:n, pass:!!p, detail:d||""}); }
+  function fits(el){ return el.scrollWidth <= el.clientWidth+1 && el.scrollHeight <= el.clientHeight+1; }
+  function atPoint(el){ var r = el.getBoundingClientRect(); if(!r.width||!r.height) return false;
+    var hit = document.elementFromPoint(r.left+r.width/2, r.top+r.height/2); return hit===el || el.contains(hit); }
+  var sheet = document.getElementById("sheet");
+  ck("sheet is the token width (380 CSS px)", Math.abs(Math.round(sheet.getBoundingClientRect().width)-380)<=1, "borderBoxWidth="+Math.round(sheet.getBoundingClientRect().width));
+  var glyphBad = [];
+  var ps = document.querySelectorAll(".dbody p");
+  for(var i=0;i<ps.length;i++){
+    var p = ps[i];
+    var body = document.querySelector(".dbody");
+    var pr = p.getBoundingClientRect(), brd = body.getBoundingClientRect();
+    /* A clamped ancestor hides the overflow: scrollHeight of
+       the paragraph itself stays honest only for its own box;
+       the containment test is the paragraph's rect against
+       the body's visible (clipped) region. */
+    if(pr.bottom > brd.bottom+1 || !fits(p)) glyphBad.push("body-line-"+i);
+  }
+  ck("glyph layer: body lines fully readable, none clipped", glyphBad.length===0, glyphBad.join(","));
+  var btns = ["btnRestart","btnQuit","btnClose"];
+  for(i=0;i<btns.length;i++) ck("element-at-point: "+btns[i], atPoint(document.getElementById(btns[i])), "");
+  var pass = true; for(i=0;i<checks.length;i++) if(!checks[i].pass) pass = false;
+  function ctr(el){ var b = el.getBoundingClientRect(); return [Math.round(b.left + b.width/2), Math.round(b.top + b.height/2)]; }
+  var kp = { restart:ctr(document.getElementById("btnRestart")), quit:ctr(document.getElementById("btnQuit")), close:ctr(document.getElementById("btnClose")) };
+  post({type:"audit_result", page:"down-clamp", pass:pass, checks:checks, kp:kp, dpr:window.devicePixelRatio||1});
+}
+if(window.chrome && chrome.webview){
+  chrome.webview.addEventListener("message", function(e){ if(e.data && e.data.kind==="cmd" && e.data.cmd==="audit") audit(); });
+  post({type:"ready", view:"down"});
+}
+</script>
+</body>
+</html>

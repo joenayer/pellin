@@ -1,0 +1,2134 @@
+#![windows_subsystem = "windows"]
+//! Pellin companion — the visible half of the laptop dictation app.
+//!
+//! A side application that shows what the other application does
+//! (Joel's framing): it observes the engine's published state and
+//! reflects it — a wordless capsule, a quiet tray icon, and the two
+//! sheets (Takes, Settings). It is never in the delivery chain: if
+//! this process lags, hangs, or dies, dictation is completely
+//! unaffected. Under the unity rule the pair presents as one
+//! product: one icon, one name, one voice — engine trouble is
+//! phrased as the app speaking about itself.
+//!
+//! Test hooks: script commands may be queued as files in
+//! `commands-ui/` (open_takes | open_settings | move_capsule |
+//! quit_ui), which the companion drains once a second.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use pellin_common::{
+    drain_commands, load_audio_map, now_unix, push_command, read_state, read_takes, save_audio_map,
+    sweep_retention, sweep_store, Command, Config, EngineState,
+};
+
+fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn log_line(msg: &str) {
+    let path = exe_dir().join("companion.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "[{}] {msg}", now_unix());
+    }
+}
+
+#[cfg(windows)]
+pub mod win {
+    use windows_sys::Win32::System::DataExchange::*;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
+
+    pub fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn set_clipboard_utf16(text: &str) -> bool {
+        unsafe {
+            if OpenClipboard(0) == 0 {
+                return false;
+            }
+            EmptyClipboard();
+            let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+            let h = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2);
+            if h.is_null() {
+                CloseClipboard();
+                return false;
+            }
+            let p = GlobalLock(h) as *mut u16;
+            if p.is_null() {
+                CloseClipboard();
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(units.as_ptr(), p, units.len());
+            GlobalUnlock(h);
+            let ok = SetClipboardData(13, h as isize) != 0;
+            CloseClipboard();
+            ok
+        }
+    }
+
+    pub fn module_handle() -> windows_sys::Win32::Foundation::HMODULE {
+        unsafe { GetModuleHandleW(std::ptr::null()) }
+    }
+}
+
+// ------------------------------------------------------------------ theme
+
+#[derive(Clone, Copy)]
+pub struct Tokens {
+    pub bg: u32,
+    pub ink: u32,
+    pub muted: u32,
+    pub border: u32,
+}
+
+pub const RED: u32 = 0x003B_3BC9;
+pub const AMBER: u32 = 0x000A_6A9C;
+pub const GREEN: u32 = 0x0052_7D2E;
+pub const STEEL: u32 = 0x008A_5D2F;
+
+pub use windows_sys::Win32::System::SystemServices::SS_LEFT;
+
+pub fn tokens_for(cfg: &Config) -> Tokens {
+    let dark = match cfg.theme.as_str() {
+        "dark" => true,
+        "follow" => !windows_light_theme(),
+        _ => false,
+    };
+    if dark {
+        Tokens {
+            bg: 0x0022_1F1E,
+            ink: 0x00F0_EEED,
+            muted: 0x00A6_A09B,
+            border: 0x003B_3633,
+        }
+    } else {
+        Tokens {
+            bg: 0x00FF_FFFF,
+            ink: 0x001A_1817,
+            muted: 0x0078_726E,
+            border: 0x00DF_E3E2,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_light_theme() -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    unsafe {
+        let sub = win::wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let name = win::wide("AppsUseLightTheme");
+        let mut value: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let mut ty: u32 = 0;
+        let rc = RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            &mut ty,
+            &mut value as *mut u32 as *mut _,
+            &mut size,
+        );
+        rc != 0 || value != 0
+    }
+}
+
+#[cfg(not(windows))]
+fn windows_light_theme() -> bool {
+    true
+}
+
+// ------------------------------------------------------------------ shared UI state
+
+pub struct Ui {
+    pub cfg: Mutex<Config>,
+    pub last_phase: Mutex<String>,
+    pub level_hist: Mutex<Vec<f32>>,
+    pub delivered_since: Mutex<Option<std::time::Instant>>,
+    pub placement: AtomicBool,
+    pub engine_down: AtomicBool,
+    pub down_streak: AtomicU64,
+    pub tick: AtomicU64,
+}
+
+pub static UI: OnceLock<Ui> = OnceLock::new();
+
+pub fn ui() -> &'static Ui {
+    UI.get().expect("ui initialized")
+}
+
+pub fn current_state() -> Option<EngineState> {
+    read_state(&exe_dir())
+}
+
+pub const CAPSULE_W: i32 = 340;
+pub const CAPSULE_H: i32 = 56;
+
+// ------------------------------------------------------------------ capsule
+
+#[cfg(windows)]
+pub mod capsule {
+    use super::*;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, ReleaseCapture, SetCapture,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    pub static HWND_VALUE: AtomicU64 = AtomicU64::new(0);
+    static DRAG: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None); // cursor x/y, win x/y
+    static DRAGGED: AtomicBool = AtomicBool::new(false);
+
+    pub fn hwnd() -> HWND {
+        HWND_VALUE.load(Ordering::SeqCst) as HWND
+    }
+
+    pub fn create(parent: HWND) -> HWND {
+        unsafe {
+            let hinst = win::module_handle();
+            let class_name = win::wide("PellinCapsuleWindow");
+            let mut wc: WNDCLASSEXW = std::mem::zeroed();
+            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            wc.style = CS_HREDRAW | CS_VREDRAW;
+            wc.lpfnWndProc = Some(wnd_proc);
+            wc.hInstance = hinst;
+            wc.lpszClassName = class_name.as_ptr();
+            RegisterClassExW(&wc);
+            let title = win::wide("Pellin");
+            let h = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                CAPSULE_W,
+                CAPSULE_H,
+                parent,
+                0,
+                hinst,
+                std::ptr::null(),
+            );
+            HWND_VALUE.store(h as u64, Ordering::SeqCst);
+            h
+        }
+    }
+
+    /// Where the capsule goes: the remembered spot (D6), else
+    /// bottom-center of the primary work area, clamped inside it.
+    pub fn target_pos() -> (i32, i32) {
+        unsafe {
+            let mut work: RECT = std::mem::zeroed();
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0);
+            let cfg = ui().cfg.lock().unwrap();
+            let (mut x, mut y) = match (cfg.capsule_x, cfg.capsule_y) {
+                (Some(x), Some(y)) => (x, y),
+                _ => (
+                    work.left + (work.right - work.left - CAPSULE_W) / 2,
+                    work.bottom - CAPSULE_H - 24,
+                ),
+            };
+            x = x.clamp(work.left, (work.right - CAPSULE_W).max(work.left));
+            y = y.clamp(work.top, (work.bottom - CAPSULE_H).max(work.top));
+            (x, y)
+        }
+    }
+
+    pub fn show_at_target() {
+        let h = hwnd();
+        if h == 0 {
+            return;
+        }
+        unsafe {
+            let (x, y) = target_pos();
+            SetWindowPos(h, HWND_TOPMOST, x, y, CAPSULE_W, CAPSULE_H, SWP_NOACTIVATE);
+            let rgn = CreateRoundRectRgn(0, 0, CAPSULE_W + 1, CAPSULE_H + 1, 28, 28);
+            SetWindowRgn(h, rgn, 1);
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            InvalidateRect(h, std::ptr::null(), 1);
+        }
+    }
+
+    pub fn hide() {
+        let h = hwnd();
+        if h != 0 {
+            unsafe {
+                ShowWindow(h, SW_HIDE);
+            }
+        }
+    }
+
+    pub fn visible() -> bool {
+        let h = hwnd();
+        h != 0 && unsafe { IsWindowVisible(h) != 0 }
+    }
+
+    fn brush(color: u32) -> HBRUSH {
+        unsafe { CreateSolidBrush(color) }
+    }
+
+    unsafe fn fill_round(dc: HDC, x: i32, y: i32, w: i32, h: i32, r: i32, color: u32) {
+        let b = brush(color);
+        let old = SelectObject(dc, b);
+        let pen = CreatePen(PS_NULL, 0, 0);
+        let oldpen = SelectObject(dc, pen);
+        RoundRect(dc, x, y, x + w, y + h, r, r);
+        SelectObject(dc, oldpen);
+        DeleteObject(pen);
+        SelectObject(dc, old);
+        DeleteObject(b);
+    }
+
+    unsafe fn paint(h: HWND) {
+        let mut ps: PAINTSTRUCT = std::mem::zeroed();
+        let dc = BeginPaint(h, &mut ps);
+        let cfg = ui().cfg.lock().unwrap().clone();
+        let tk = tokens_for(&cfg);
+        let st = current_state();
+        let phase = st
+            .as_ref()
+            .map(|s| s.phase.clone())
+            .unwrap_or_else(|| "ready".to_string());
+        let placement = ui().placement.load(Ordering::SeqCst);
+        let tick = ui().tick.load(Ordering::SeqCst);
+
+        // Backing + border.
+        fill_round(dc, 0, 0, CAPSULE_W, CAPSULE_H, 28, tk.bg);
+        let border_color = if placement {
+            STEEL
+        } else if phase == "listening" && st.as_ref().map(|s| s.handsfree).unwrap_or(false) {
+            // Open-mic announcement: the border breathes (D2).
+            if (tick / 8) % 2 == 0 {
+                AMBER
+            } else {
+                tk.border
+            }
+        } else if phase == "failed" {
+            AMBER
+        } else {
+            tk.border
+        };
+        let pen = CreatePen(PS_SOLID, 1, border_color);
+        let oldpen = SelectObject(dc, pen);
+        let null_brush = GetStockObject(NULL_BRUSH);
+        let oldbrush = SelectObject(dc, null_brush);
+        RoundRect(dc, 0, 0, CAPSULE_W - 1, CAPSULE_H - 1, 28, 28);
+        SelectObject(dc, oldbrush);
+        SelectObject(dc, oldpen);
+        DeleteObject(pen);
+
+        let cy = CAPSULE_H / 2;
+        match (placement, phase.as_str()) {
+            (true, _) => {
+                // Placement preview: steel dot + the word it needs.
+                fill_round(dc, 18, cy - 5, 10, 10, 5, STEEL);
+                draw_text(dc, "Drag to place — click or esc to set", 42, tk.muted, 12);
+            }
+            (_, "listening") => {
+                // Pulsing record dot.
+                let pulse = ((tick % 16) as f32 / 16.0) * std::f32::consts::TAU;
+                let ring_r = 8 + (pulse.sin() * 2.0) as i32;
+                let ring = CreatePen(PS_SOLID, 1, RED);
+                let op = SelectObject(dc, ring);
+                let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                Ellipse(dc, 22 - ring_r, cy - ring_r, 22 + ring_r, cy + ring_r);
+                SelectObject(dc, ob);
+                SelectObject(dc, op);
+                DeleteObject(ring);
+                fill_round(dc, 17, cy - 5, 10, 10, 5, RED);
+                // Live level meter: five bars from the level history.
+                let hist = ui().level_hist.lock().unwrap();
+                let base_x = 52;
+                for i in 0..5 {
+                    let v = hist.get(i).copied().unwrap_or(0.0);
+                    let bh = 4 + (v.clamp(0.0, 1.0) * 20.0) as i32;
+                    fill_round(dc, base_x + i as i32 * 10, cy - bh / 2, 6, bh, 3, tk.ink);
+                }
+                drop(hist);
+                draw_keycap(dc, CAPSULE_W - 58, cy - 11, "esc", tk);
+            }
+            (_, "working") => {
+                fill_round(dc, 18, cy - 5, 10, 10, 5, AMBER);
+                let progress = st.as_ref().map(|s| s.progress).unwrap_or(0.0);
+                let track_x = 48;
+                let track_w = CAPSULE_W - track_x - 70;
+                fill_round(dc, track_x, cy - 3, track_w, 6, 3, tk.border);
+                let fill_w = ((track_w as f32) * progress.clamp(0.0, 1.0)) as i32;
+                if fill_w > 2 {
+                    fill_round(dc, track_x, cy - 3, fill_w, 6, 3, AMBER);
+                }
+                draw_keycap(dc, CAPSULE_W - 58, cy - 11, "esc", tk);
+            }
+            (_, "delivered") => {
+                // Check glyph inside one confirming pulse ring.
+                let cx = 30;
+                let pen = CreatePen(PS_SOLID, 2, GREEN);
+                let op = SelectObject(dc, pen);
+                let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                Ellipse(dc, cx - 13, cy - 13, cx + 13, cy + 13);
+                SelectObject(dc, ob);
+                SelectObject(dc, op);
+                DeleteObject(pen);
+                let pen2 = CreatePen(PS_SOLID, 3, GREEN);
+                let op2 = SelectObject(dc, pen2);
+                MoveToEx(dc, cx - 7, cy, std::ptr::null_mut());
+                LineTo(dc, cx - 2, cy + 5);
+                LineTo(dc, cx + 8, cy - 6);
+                SelectObject(dc, op2);
+                DeleteObject(pen2);
+            }
+            (_, "failed") => {
+                // The one state with words: a failure demands action.
+                let pen = CreatePen(PS_SOLID, 2, AMBER);
+                let op = SelectObject(dc, pen);
+                let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                let mut pts = [
+                    windows_sys::Win32::Foundation::POINT { x: 24, y: cy - 10 },
+                    windows_sys::Win32::Foundation::POINT { x: 34, y: cy + 8 },
+                    windows_sys::Win32::Foundation::POINT { x: 14, y: cy + 8 },
+                    windows_sys::Win32::Foundation::POINT { x: 24, y: cy - 10 },
+                ];
+                Polygon(dc, pts.as_mut_ptr(), 4);
+                SelectObject(dc, ob);
+                SelectObject(dc, op);
+                DeleteObject(pen);
+                let line = st
+                    .as_ref()
+                    .and_then(|s| s.failure_line.clone())
+                    .unwrap_or_else(|| "Not delivered".to_string());
+                draw_text(dc, &line, 48, tk.ink, 12);
+                draw_keycap(dc, CAPSULE_W - 96, cy - 11, "enter", tk);
+                draw_keycap(dc, CAPSULE_W - 48, cy - 11, "esc", tk);
+            }
+            _ => {}
+        }
+        EndPaint(h, &mut ps);
+    }
+
+    unsafe fn draw_text(dc: HDC, text: &str, x: i32, color: u32, size: i32) {
+        SetBkMode(dc, 1);
+        SetTextColor(dc, color);
+        let font = CreateFontW(
+            -size,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            win::wide("Segoe UI").as_ptr(),
+        );
+        let old = SelectObject(dc, font);
+        let mut rect = RECT {
+            left: x,
+            top: 0,
+            right: CAPSULE_W - 8,
+            bottom: CAPSULE_H,
+        };
+        let w = win::wide(text);
+        DrawTextW(
+            dc,
+            w.as_ptr(),
+            (w.len() - 1) as i32,
+            &mut rect,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        SelectObject(dc, old);
+        DeleteObject(font);
+    }
+
+    unsafe fn draw_keycap(dc: HDC, x: i32, y: i32, label: &str, tk: Tokens) {
+        let w = 40;
+        let pen = CreatePen(PS_SOLID, 1, tk.border);
+        let op = SelectObject(dc, pen);
+        let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        RoundRect(dc, x, y, x + w, y + 22, 6, 6);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(pen);
+        SetBkMode(dc, 1);
+        SetTextColor(dc, tk.muted);
+        let font = CreateFontW(
+            -11,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            win::wide("Segoe UI").as_ptr(),
+        );
+        let old = SelectObject(dc, font);
+        let mut rect = RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + 22,
+        };
+        let t = win::wide(label);
+        DrawTextW(
+            dc,
+            t.as_ptr(),
+            (t.len() - 1) as i32,
+            &mut rect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        SelectObject(dc, old);
+        DeleteObject(font);
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        h: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_PAINT => {
+                paint(h);
+                0
+            }
+            WM_LBUTTONDOWN => {
+                if ui().placement.load(Ordering::SeqCst) {
+                    let x = (lparam & 0xFFFF) as i16 as i32;
+                    let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                    let mut rect: RECT = std::mem::zeroed();
+                    GetWindowRect(h, &mut rect);
+                    let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+                    GetCursorPos(&mut pt);
+                    *DRAG.lock().unwrap() =
+                        Some((pt.x - rect.left, pt.y - rect.top, rect.left, rect.top));
+                    DRAGGED.store(false, Ordering::SeqCst);
+                    SetCapture(h);
+                } else if current_state().map(|s| s.phase).as_deref() == Some("failed") {
+                    // Clicking the failure capsule dismisses it.
+                    let _ = push_command(
+                        &exe_dir(),
+                        "commands",
+                        &Command {
+                            kind: "dismiss_failure".to_string(),
+                            take_id: None,
+                        },
+                    );
+                }
+                0
+            }
+            WM_MOUSEMOVE => {
+                if ui().placement.load(Ordering::SeqCst) {
+                    if let Some((off_x, off_y, _, _)) = *DRAG.lock().unwrap() {
+                        let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+                        unsafe {
+                            GetCursorPos(&mut pt);
+                            SetWindowPos(
+                                h,
+                                HWND_TOPMOST,
+                                pt.x - off_x,
+                                pt.y - off_y,
+                                0,
+                                0,
+                                SWP_NOSIZE | SWP_NOACTIVATE,
+                            );
+                        }
+                        DRAGGED.store(true, Ordering::SeqCst);
+                    }
+                }
+                0
+            }
+            WM_LBUTTONUP => {
+                if ui().placement.load(Ordering::SeqCst) {
+                    unsafe {
+                        ReleaseCapture();
+                    }
+                    let was_drag = DRAGGED.swap(false, Ordering::SeqCst);
+                    *DRAG.lock().unwrap() = None;
+                    if was_drag {
+                        end_placement_save();
+                    }
+                }
+                0
+            }
+            WM_RBUTTONUP => {
+                // Anywhere-click also confirms placement (no drag).
+                if ui().placement.load(Ordering::SeqCst) {
+                    end_placement_save();
+                }
+                0
+            }
+            _ => unsafe { DefWindowProcW(h, msg, wparam, lparam) },
+        }
+    }
+
+    /// Placement ends: persist the capsule position (config is the
+    /// companion's to edit; the engine only reads config back).
+    pub fn end_placement_save() {
+        let h = hwnd();
+        unsafe {
+            let mut rect: RECT = std::mem::zeroed();
+            GetWindowRect(h, &mut rect);
+            let mut cfg = ui().cfg.lock().unwrap();
+            cfg.capsule_x = Some(rect.left);
+            cfg.capsule_y = Some(rect.top);
+            let _ = cfg.save(&exe_dir());
+            log_line(&format!(
+                "capsule position saved: {},{}",
+                rect.left, rect.top
+            ));
+        }
+        ui().placement.store(false, Ordering::SeqCst);
+        hide();
+    }
+
+    /// While placement is open, Esc confirms too (polled by the
+    /// main window's timer; the capsule never takes focus).
+    pub fn placement_esc_pressed() -> bool {
+        unsafe { (GetAsyncKeyState(0x1B) as i32 & 0x8000) != 0 }
+    }
+}
+
+// ------------------------------------------------------------------ sheets
+
+#[cfg(windows)]
+pub mod sheets {
+    use super::*;
+    use pellin_common::TakeRecord;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{GetStockObject, HBRUSH};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    pub static SETTINGS_HWND: AtomicU64 = AtomicU64::new(0);
+    pub static TAKES_HWND: AtomicU64 = AtomicU64::new(0);
+    static TAKES_DATA: Mutex<Vec<TakeRecord>> = Mutex::new(Vec::new());
+
+    const ID_HOTKEY_EDIT: i32 = 3001;
+    const ID_MIC_COMBO: i32 = 3002;
+    const ID_LOGIN_CHECK: i32 = 3003;
+    const ID_RET_EDIT: i32 = 3004;
+    const ID_RET_COMBO: i32 = 3005;
+    const ID_THEME_COMBO: i32 = 3006;
+    const ID_SAVE: i32 = 3007;
+    const ID_CANCEL: i32 = 3008;
+
+    const ID_LIST: i32 = 4001;
+    const ID_TRANSCRIPT: i32 = 4002;
+    const ID_COPY: i32 = 4003;
+    const ID_REPASTE_T: i32 = 4004;
+    const ID_RETRY_T: i32 = 4005;
+    const ID_HEARD: i32 = 4006;
+    const ID_CORRECT: i32 = 4007;
+    const ID_ADD_CORR: i32 = 4008;
+    const ID_REFRESH: i32 = 4009;
+    const ID_STATUS: i32 = 4010;
+
+    pub fn get_text(h: HWND) -> String {
+        unsafe {
+            let n = GetWindowTextLengthW(h);
+            if n <= 0 {
+                return String::new();
+            }
+            let mut buf = vec![0u16; (n + 1) as usize];
+            GetWindowTextW(h, buf.as_mut_ptr(), n + 1);
+            String::from_utf16_lossy(&buf[..n as usize])
+        }
+    }
+
+    fn set_font(h: HWND) {
+        unsafe {
+            SendMessageW(
+                h,
+                WM_SETFONT,
+                GetStockObject(17) as usize, // DEFAULT_GUI_FONT
+                1,
+            );
+        }
+    }
+
+    fn child(
+        parent: HWND,
+        class: &str,
+        text: &str,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        id: i32,
+    ) -> HWND {
+        unsafe {
+            let c = win::wide(class);
+            let t = win::wide(text);
+            let hnd = CreateWindowExW(
+                0,
+                c.as_ptr(),
+                t.as_ptr(),
+                WS_CHILD | WS_VISIBLE | style,
+                x,
+                y,
+                w,
+                h,
+                parent,
+                id as HWND,
+                win::module_handle(),
+                std::ptr::null(),
+            );
+            set_font(hnd);
+            hnd
+        }
+    }
+
+    fn combo_add(h: HWND, text: &str) {
+        let t = win::wide(text);
+        unsafe {
+            SendMessageW(h, CB_ADDSTRING, 0, t.as_ptr() as LPARAM);
+        }
+    }
+
+    fn combo_sel(h: HWND) -> i32 {
+        unsafe { SendMessageW(h, CB_GETCURSEL, 0, 0) as i32 }
+    }
+
+    fn center(w: i32, h: i32) -> (i32, i32) {
+        unsafe {
+            let sx = GetSystemMetrics(SM_CXSCREEN);
+            let sy = GetSystemMetrics(SM_CYSCREEN);
+            ((sx - w) / 2, (sy - h) / 2)
+        }
+    }
+
+    /// "14:02" local time for a unix timestamp.
+    pub fn time_label(ts: i64) -> String {
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+            use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
+            use windows_sys::Win32::System::Time::FileTimeToSystemTime;
+            let ticks = ((ts + 11_644_473_600) * 10_000_000) as u64;
+            let ft = FILETIME {
+                dwLowDateTime: (ticks & 0xFFFF_FFFF) as u32,
+                dwHighDateTime: (ticks >> 32) as u32,
+            };
+            let mut local = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            if FileTimeToLocalFileTime(&ft, &mut local) == 0 {
+                return String::new();
+            }
+            let mut st: SYSTEMTIME = std::mem::zeroed();
+            if FileTimeToSystemTime(&local, &mut st) == 0 {
+                return String::new();
+            }
+            format!("{:02}:{:02}", st.wHour, st.wMinute)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = ts;
+            String::new()
+        }
+    }
+
+    // ---------------------------------------------------------- settings
+
+    pub fn open_settings() {
+        let existing = SETTINGS_HWND.load(Ordering::SeqCst) as HWND;
+        if existing != 0 {
+            unsafe {
+                ShowWindow(existing, SW_SHOW);
+                SetForegroundWindow(existing);
+            }
+            return;
+        }
+        unsafe {
+            let hinst = win::module_handle();
+            let class_name = win::wide("PellinSettingsSheet");
+            let mut wc: WNDCLASSEXW = std::mem::zeroed();
+            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            wc.style = CS_HREDRAW | CS_VREDRAW;
+            wc.lpfnWndProc = Some(settings_proc);
+            wc.hInstance = hinst;
+            wc.hbrBackground = 6 as HBRUSH; // COLOR_WINDOW + 1
+            wc.lpszClassName = class_name.as_ptr();
+            RegisterClassExW(&wc);
+            let (w, h) = (400, 330);
+            let (x, y) = center(w, h);
+            let title = win::wide("Pellin — Settings");
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                x,
+                y,
+                w,
+                h,
+                0,
+                0,
+                hinst,
+                std::ptr::null(),
+            );
+            SETTINGS_HWND.store(hwnd as u64, Ordering::SeqCst);
+            ShowWindow(hwnd, SW_SHOW);
+        }
+    }
+
+    unsafe fn build_settings_controls(h: HWND) {
+        let cfg = ui().cfg.lock().unwrap().clone();
+        child(
+            h,
+            "STATIC",
+            "Hold-to-talk key (Alt +)",
+            SS_LEFT,
+            16,
+            14,
+            200,
+            18,
+            0,
+        );
+        let letter = cfg
+            .hotkey
+            .rsplit('+')
+            .next()
+            .unwrap_or("S")
+            .trim()
+            .to_string();
+        child(
+            h,
+            "EDIT",
+            &letter,
+            WS_BORDER | ES_CENTER as u32,
+            230,
+            12,
+            40,
+            22,
+            ID_HOTKEY_EDIT,
+        );
+
+        child(h, "STATIC", "Microphone", SS_LEFT, 16, 52, 120, 18, 0);
+        let mic = child(
+            h,
+            "COMBOBOX",
+            "",
+            CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
+            150,
+            50,
+            220,
+            120,
+            ID_MIC_COMBO,
+        );
+        combo_add(mic, "System default");
+        let mut sel = 0;
+        {
+            use cpal::traits::{DeviceTrait, HostTrait};
+            let host = cpal::default_host();
+            if let Ok(devices) = host.input_devices() {
+                for (i, d) in devices.enumerate() {
+                    if let Ok(name) = d.name() {
+                        combo_add(mic, &name);
+                        if cfg.mic_name.as_deref() == Some(name.as_str()) {
+                            sel = (i + 1) as i32;
+                        }
+                    }
+                }
+            }
+        }
+        SendMessageW(mic, CB_SETCURSEL, sel as usize, 0);
+
+        let login = child(
+            h,
+            "BUTTON",
+            "Start at login",
+            BS_AUTOCHECKBOX as u32,
+            16,
+            92,
+            200,
+            20,
+            ID_LOGIN_CHECK,
+        );
+        SendMessageW(
+            login,
+            BM_SETCHECK,
+            if cfg.start_at_login { 1 } else { 0 },
+            0,
+        );
+
+        child(
+            h,
+            "STATIC",
+            "Keep recordings (days)",
+            SS_LEFT,
+            16,
+            130,
+            160,
+            18,
+            0,
+        );
+        let days = if cfg.retention_days < 0.0 {
+            String::new()
+        } else {
+            format!("{}", cfg.retention_days)
+        };
+        child(
+            h,
+            "EDIT",
+            &days,
+            WS_BORDER | ES_CENTER as u32,
+            180,
+            128,
+            50,
+            22,
+            ID_RET_EDIT,
+        );
+        let retc = child(
+            h,
+            "COMBOBOX",
+            "",
+            CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
+            240,
+            128,
+            130,
+            120,
+            ID_RET_COMBO,
+        );
+        for p in ["1 day", "3 days", "7 days", "30 days", "Forever"] {
+            combo_add(retc, p);
+        }
+        let rsel = match cfg.retention_days {
+            x if x < 0.0 => 4,
+            x if x <= 1.0 => 0,
+            x if x <= 3.0 => 1,
+            x if x <= 7.0 => 2,
+            _ => 3,
+        };
+        SendMessageW(retc, CB_SETCURSEL, rsel as usize, 0);
+        child(
+            h,
+            "STATIC",
+            "Audio only — transcripts stay.",
+            SS_LEFT,
+            180,
+            152,
+            190,
+            16,
+            0,
+        );
+
+        child(h, "STATIC", "Capsule theme", SS_LEFT, 16, 186, 120, 18, 0);
+        let theme = child(
+            h,
+            "COMBOBOX",
+            "",
+            CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
+            150,
+            184,
+            220,
+            120,
+            ID_THEME_COMBO,
+        );
+        for t in ["Light", "Follow Windows", "Dark"] {
+            combo_add(theme, t);
+        }
+        let tsel = match cfg.theme.as_str() {
+            "follow" => 1,
+            "dark" => 2,
+            _ => 0,
+        };
+        SendMessageW(theme, CB_SETCURSEL, tsel as usize, 0);
+
+        child(
+            h,
+            "BUTTON",
+            "Save",
+            BS_DEFPUSHBUTTON as u32,
+            200,
+            240,
+            80,
+            28,
+            ID_SAVE,
+        );
+        child(
+            h,
+            "BUTTON",
+            "Cancel",
+            BS_PUSHBUTTON as u32,
+            290,
+            240,
+            80,
+            28,
+            ID_CANCEL,
+        );
+    }
+
+    unsafe fn save_settings(h: HWND) {
+        let mut cfg = ui().cfg.lock().unwrap().clone();
+        let letter = get_text(GetDlgItem(h, ID_HOTKEY_EDIT));
+        let letter = letter.trim().to_uppercase();
+        if letter.len() == 1 {
+            cfg.hotkey = format!("Alt+{letter}");
+        }
+        let mic_combo = GetDlgItem(h, ID_MIC_COMBO);
+        let msel = combo_sel(mic_combo);
+        if msel <= 0 {
+            cfg.mic_name = None;
+        } else {
+            // Read the selected device name text.
+            let len = SendMessageW(mic_combo, CB_GETLBTEXTLEN, msel as usize, 0);
+            if len > 0 {
+                let mut buf = vec![0u16; (len + 1) as usize];
+                SendMessageW(
+                    mic_combo,
+                    CB_GETLBTEXT,
+                    msel as usize,
+                    buf.as_mut_ptr() as LPARAM,
+                );
+                cfg.mic_name = Some(String::from_utf16_lossy(&buf[..len as usize]));
+            }
+        }
+        cfg.start_at_login = SendMessageW(GetDlgItem(h, ID_LOGIN_CHECK), BM_GETCHECK, 0, 0) == 1;
+        let retc = combo_sel(GetDlgItem(h, ID_RET_COMBO));
+        let days_text = get_text(GetDlgItem(h, ID_RET_EDIT));
+        cfg.retention_days = if retc == 4 {
+            -1.0
+        } else {
+            days_text.trim().parse::<f64>().unwrap_or(match retc {
+                0 => 1.0,
+                2 => 7.0,
+                3 => 30.0,
+                _ => 3.0,
+            })
+        };
+        cfg.theme = match combo_sel(GetDlgItem(h, ID_THEME_COMBO)) {
+            1 => "follow",
+            2 => "dark",
+            _ => "light",
+        }
+        .to_string();
+        if cfg.save(&exe_dir()).is_ok() {
+            *ui().cfg.lock().unwrap() = cfg;
+            log_line("settings saved");
+        }
+        DestroyWindow(h);
+    }
+
+    unsafe extern "system" fn settings_proc(
+        h: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_CREATE => {
+                build_settings_controls(h);
+                0
+            }
+            WM_COMMAND => {
+                let id = (wparam & 0xFFFF) as i32;
+                let code = ((wparam >> 16) & 0xFFFF) as u32;
+                if id == ID_SAVE {
+                    save_settings(h);
+                } else if id == ID_CANCEL {
+                    DestroyWindow(h);
+                } else if id == ID_RET_COMBO && code == CBN_SELCHANGE {
+                    let days = ["1", "3", "7", "30", ""];
+                    let sel = combo_sel(GetDlgItem(h, ID_RET_COMBO));
+                    if (0..5).contains(&sel) {
+                        let t = win::wide(days[sel as usize]);
+                        SetWindowTextW(GetDlgItem(h, ID_RET_EDIT), t.as_ptr());
+                    }
+                }
+                0
+            }
+            WM_CLOSE => {
+                DestroyWindow(h);
+                0
+            }
+            WM_DESTROY => {
+                SETTINGS_HWND.store(0, Ordering::SeqCst);
+                0
+            }
+            _ => DefWindowProcW(h, msg, wparam, lparam),
+        }
+    }
+
+    // ---------------------------------------------------------- takes
+
+    pub fn open_takes() {
+        let existing = TAKES_HWND.load(Ordering::SeqCst) as HWND;
+        if existing != 0 {
+            unsafe {
+                refresh_takes_list(existing);
+                ShowWindow(existing, SW_SHOW);
+                SetForegroundWindow(existing);
+            }
+            return;
+        }
+        unsafe {
+            let hinst = win::module_handle();
+            let class_name = win::wide("PellinTakesSheet");
+            let mut wc: WNDCLASSEXW = std::mem::zeroed();
+            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            wc.style = CS_HREDRAW | CS_VREDRAW;
+            wc.lpfnWndProc = Some(takes_proc);
+            wc.hInstance = hinst;
+            wc.hbrBackground = 6 as HBRUSH; // COLOR_WINDOW + 1
+            wc.lpszClassName = class_name.as_ptr();
+            RegisterClassExW(&wc);
+            let (w, h) = (520, 430);
+            let (x, y) = center(w, h);
+            let title = win::wide("Pellin — Takes");
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                x,
+                y,
+                w,
+                h,
+                0,
+                0,
+                hinst,
+                std::ptr::null(),
+            );
+            TAKES_HWND.store(hwnd as u64, Ordering::SeqCst);
+            ShowWindow(hwnd, SW_SHOW);
+        }
+    }
+
+    fn take_label(r: &TakeRecord) -> String {
+        let when = time_label(r.ts);
+        match r.outcome.as_str() {
+            "delivered" => format!("{when} · {} words · delivered", r.words),
+            "failed_guard" | "failed_empty" | "failed_paste" => {
+                format!("{when} · not delivered")
+            }
+            "interrupted" => format!("{when} · interrupted"),
+            _ => format!("{when} · {}", r.outcome),
+        }
+    }
+
+    unsafe fn refresh_takes_list(h: HWND) {
+        let mut takes = read_takes(&exe_dir());
+        takes.reverse(); // newest first
+        let list = GetDlgItem(h, ID_LIST);
+        SendMessageW(list, LB_RESETCONTENT, 0, 0);
+        for (i, r) in takes.iter().enumerate() {
+            let label = win::wide(&take_label(r));
+            let idx = SendMessageW(list, LB_ADDSTRING, 0, label.as_ptr() as LPARAM);
+            SendMessageW(list, LB_SETITEMDATA, idx as usize, i as LPARAM);
+        }
+        *TAKES_DATA.lock().unwrap() = takes;
+        if !TAKES_DATA.lock().unwrap().is_empty() {
+            SendMessageW(list, LB_SETCURSEL, 0, 0);
+            update_take_detail(h, 0);
+        }
+    }
+
+    unsafe fn selected_take(h: HWND) -> Option<TakeRecord> {
+        let list = GetDlgItem(h, ID_LIST);
+        let sel = SendMessageW(list, LB_GETCURSEL, 0, 0) as i32;
+        if sel < 0 {
+            return None;
+        }
+        TAKES_DATA.lock().unwrap().get(sel as usize).cloned()
+    }
+
+    unsafe fn update_take_detail(h: HWND, _idx: usize) {
+        if let Some(rec) = selected_take(h) {
+            let text = if rec.transcript.is_empty() {
+                "(no transcript — the audio is kept and can be re-decoded)".to_string()
+            } else {
+                rec.transcript.clone()
+            };
+            let t = win::wide(&text);
+            SetWindowTextW(GetDlgItem(h, ID_TRANSCRIPT), t.as_ptr());
+            let retryable = rec.outcome.starts_with("failed") && !rec.audio_deleted;
+            EnableWindow(GetDlgItem(h, ID_RETRY_T), if retryable { 1 } else { 0 });
+            // Prefill the correction's heard-side with the first
+            // selected word of the transcript is beyond a simple
+            // sheet; the user types it (scene-of-the-error entry
+            // stays one click from the word in a later pass).
+        }
+    }
+
+    unsafe fn build_takes_controls(h: HWND) {
+        child(
+            h,
+            "LISTBOX",
+            "",
+            WS_BORDER | WS_VSCROLL | LBS_NOTIFY as u32,
+            16,
+            14,
+            220,
+            300,
+            ID_LIST,
+        );
+        child(
+            h,
+            "EDIT",
+            "",
+            WS_BORDER | WS_VSCROLL | ES_MULTILINE as u32 | ES_READONLY as u32,
+            248,
+            14,
+            256,
+            170,
+            ID_TRANSCRIPT,
+        );
+        child(
+            h,
+            "BUTTON",
+            "Copy",
+            BS_PUSHBUTTON as u32,
+            248,
+            192,
+            80,
+            26,
+            ID_COPY,
+        );
+        child(
+            h,
+            "BUTTON",
+            "Re-paste",
+            BS_PUSHBUTTON as u32,
+            336,
+            192,
+            80,
+            26,
+            ID_REPASTE_T,
+        );
+        child(
+            h,
+            "BUTTON",
+            "Retry decode",
+            BS_PUSHBUTTON as u32,
+            424,
+            192,
+            80,
+            26,
+            ID_RETRY_T,
+        );
+        child(h, "STATIC", "Always hear", SS_LEFT, 248, 236, 90, 18, 0);
+        child(h, "EDIT", "", WS_BORDER, 248, 256, 110, 22, ID_HEARD);
+        child(h, "STATIC", "as", SS_LEFT, 364, 258, 16, 18, 0);
+        child(h, "EDIT", "", WS_BORDER, 384, 256, 120, 22, ID_CORRECT);
+        child(
+            h,
+            "BUTTON",
+            "Add correction",
+            BS_PUSHBUTTON as u32,
+            248,
+            286,
+            130,
+            26,
+            ID_ADD_CORR,
+        );
+        child(
+            h,
+            "BUTTON",
+            "Refresh",
+            BS_PUSHBUTTON as u32,
+            16,
+            322,
+            90,
+            26,
+            ID_REFRESH,
+        );
+        child(h, "STATIC", "", SS_LEFT, 248, 322, 256, 26, ID_STATUS);
+        refresh_takes_list(h);
+    }
+
+    unsafe fn add_correction(h: HWND) {
+        let heard = get_text(GetDlgItem(h, ID_HEARD));
+        let correct = get_text(GetDlgItem(h, ID_CORRECT));
+        let heard = heard.trim();
+        let correct = correct.trim();
+        if correct.is_empty() {
+            return;
+        }
+        let line = if heard.is_empty() {
+            format!("{correct}\n")
+        } else {
+            format!("{heard} -> {correct}\n")
+        };
+        let path = exe_dir().join("corrections.txt");
+        let ok = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| {
+                use std::io::Write;
+                f.write_all(line.as_bytes())
+            })
+            .is_ok();
+        let status = if ok {
+            format!("Saved — future takes will lean toward “{correct}”.")
+        } else {
+            "Could not save the correction.".to_string()
+        };
+        let t = win::wide(&status);
+        SetWindowTextW(GetDlgItem(h, ID_STATUS), t.as_ptr());
+        log_line(&format!("correction added: {line:?}"));
+    }
+
+    unsafe extern "system" fn takes_proc(
+        h: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_CREATE => {
+                build_takes_controls(h);
+                0
+            }
+            WM_COMMAND => {
+                let id = (wparam & 0xFFFF) as i32;
+                let code = ((wparam >> 16) & 0xFFFF) as u32;
+                match id {
+                    ID_LIST if code == LBN_SELCHANGE => update_take_detail(h, 0),
+                    ID_COPY => {
+                        if let Some(rec) = selected_take(h) {
+                            win::set_clipboard_utf16(&rec.transcript);
+                        }
+                    }
+                    ID_REPASTE_T => {
+                        if let Some(rec) = selected_take(h) {
+                            let _ = push_command(
+                                &exe_dir(),
+                                "commands",
+                                &Command {
+                                    kind: "repaste".to_string(),
+                                    take_id: Some(rec.id),
+                                },
+                            );
+                        }
+                    }
+                    ID_RETRY_T => {
+                        if let Some(rec) = selected_take(h) {
+                            crate::ensure_retry_wav(&exe_dir(), &rec.id);
+                            let _ = push_command(
+                                &exe_dir(),
+                                "commands",
+                                &Command {
+                                    kind: "retry".to_string(),
+                                    take_id: Some(rec.id),
+                                },
+                            );
+                            let t = win::wide("Re-decoding… watch the capsule.");
+                            SetWindowTextW(GetDlgItem(h, ID_STATUS), t.as_ptr());
+                        }
+                    }
+                    ID_ADD_CORR => add_correction(h),
+                    ID_REFRESH => refresh_takes_list(h),
+                    _ => {}
+                }
+                0
+            }
+            WM_CLOSE => {
+                DestroyWindow(h);
+                0
+            }
+            WM_DESTROY => {
+                TAKES_HWND.store(0, Ordering::SeqCst);
+                0
+            }
+            _ => DefWindowProcW(h, msg, wparam, lparam),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ tray + main
+
+#[cfg(windows)]
+mod app {
+    use super::*;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_INFORMATION,
+    };
+    use windows_sys::Win32::UI::Shell::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    static MAIN_HWND: AtomicU64 = AtomicU64::new(0);
+    static DOWN_HWND: AtomicU64 = AtomicU64::new(0);
+    static START_TICK: AtomicU64 = AtomicU64::new(0);
+
+    const WM_TRAYICON: u32 = WM_USER + 1;
+    const TIMER_POLL: usize = 1;
+    const TIMER_WATCH: usize = 2;
+
+    const MENU_RECENT_BASE: i32 = 1100;
+    const MENU_REPASTE: i32 = 1002;
+    const MENU_HANDSFREE: i32 = 1003;
+    const MENU_TAKES: i32 = 1004;
+    const MENU_MOVE: i32 = 1005;
+    const MENU_SETTINGS: i32 = 1006;
+    const MENU_QUIT: i32 = 1007;
+
+    const ID_DOWN_RESTART: i32 = 2001;
+    const ID_DOWN_QUIT: i32 = 2002;
+
+    static ICON_BYTES: &[u8] = include_bytes!("../assets/pellin.ico");
+
+    fn main_hwnd() -> HWND {
+        MAIN_HWND.load(Ordering::SeqCst) as HWND
+    }
+
+    fn make_icon() -> windows_sys::Win32::Foundation::HANDLE {
+        unsafe {
+            let h = CreateIconFromResourceEx(
+                ICON_BYTES.as_ptr() as *mut u8,
+                ICON_BYTES.len() as u32,
+                1,
+                0x0003_0000,
+                0,
+                0,
+                0,
+            );
+            if h != 0 {
+                h
+            } else {
+                LoadIconW(0, IDI_APPLICATION)
+            }
+        }
+    }
+
+    fn tray_add() {
+        unsafe {
+            let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = main_hwnd();
+            nid.uID = 1;
+            nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            nid.uCallbackMessage = WM_TRAYICON;
+            nid.hIcon = make_icon();
+            let tip = win::wide("Pellin");
+            nid.szTip[..tip.len().min(127)].copy_from_slice(&tip[..tip.len().min(127)]);
+            Shell_NotifyIconW(NIM_ADD, &nid);
+        }
+    }
+
+    fn tray_remove() {
+        unsafe {
+            let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = main_hwnd();
+            nid.uID = 1;
+            Shell_NotifyIconW(NIM_DELETE, &nid);
+        }
+    }
+
+    fn engine_cmd(kind: &str, take_id: Option<String>) {
+        let _ = push_command(
+            &exe_dir(),
+            "commands",
+            &Command {
+                kind: kind.to_string(),
+                take_id,
+            },
+        );
+    }
+
+    // ------------------------------------------------------------ tray menu
+
+    fn show_tray_menu() {
+        unsafe {
+            let menu = CreatePopupMenu();
+            let dir = exe_dir();
+            let mut takes = read_takes(&dir);
+            takes.reverse();
+            let st = current_state();
+            let phase = st.as_ref().map(|s| s.phase.clone()).unwrap_or_default();
+
+            // Recent takes: click copies the words.
+            if takes.is_empty() {
+                let t = win::wide("No takes yet");
+                AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, t.as_ptr());
+            } else {
+                for (i, r) in takes.iter().take(5).enumerate() {
+                    let label = match r.outcome.as_str() {
+                        "delivered" => format!("{} · {} words", sheets::time_label(r.ts), r.words),
+                        "failed_guard" | "failed_empty" | "failed_paste" => {
+                            format!("{} · not delivered", sheets::time_label(r.ts))
+                        }
+                        _ => format!("{} · {}", sheets::time_label(r.ts), r.outcome),
+                    };
+                    let t = win::wide(&label);
+                    AppendMenuW(
+                        menu,
+                        MF_STRING,
+                        (MENU_RECENT_BASE + i as i32) as usize,
+                        t.as_ptr(),
+                    );
+                }
+            }
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            let t = win::wide("Re-paste last take");
+            AppendMenuW(menu, MF_STRING, MENU_REPASTE as usize, t.as_ptr());
+            let hf_label = if phase == "listening" {
+                "Stop hands-free take"
+            } else {
+                "Start hands-free take"
+            };
+            let t = win::wide(hf_label);
+            AppendMenuW(menu, MF_STRING, MENU_HANDSFREE as usize, t.as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            let t = win::wide("Takes…");
+            AppendMenuW(menu, MF_STRING, MENU_TAKES as usize, t.as_ptr());
+            let t = win::wide("Move capsule…");
+            AppendMenuW(menu, MF_STRING, MENU_MOVE as usize, t.as_ptr());
+            let t = win::wide("Settings…");
+            AppendMenuW(menu, MF_STRING, MENU_SETTINGS as usize, t.as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            let t = win::wide("Quit Pellin");
+            AppendMenuW(menu, MF_STRING, MENU_QUIT as usize, t.as_ptr());
+
+            let mut pt = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut pt);
+            SetForegroundWindow(main_hwnd());
+            TrackPopupMenu(
+                menu,
+                TPM_RIGHTBUTTON,
+                pt.x,
+                pt.y,
+                0,
+                main_hwnd(),
+                std::ptr::null(),
+            );
+            DestroyMenu(menu);
+        }
+    }
+
+    // ------------------------------------------------------------ engine watch
+
+    fn engine_alive() -> bool {
+        let Some(st) = current_state() else {
+            return false;
+        };
+        if now_unix() - st.ts > 3 || st.pid == 0 {
+            return false;
+        }
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_INFORMATION, 0, st.pid);
+            if h == 0 {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(h, &mut code);
+            windows_sys::Win32::Foundation::CloseHandle(h);
+            ok != 0 && code == 259 // STILL_ACTIVE
+        }
+    }
+
+    fn show_engine_down() {
+        if DOWN_HWND.load(Ordering::SeqCst) != 0 {
+            return;
+        }
+        unsafe {
+            let hinst = win::module_handle();
+            let class_name = win::wide("PellinEngineDown");
+            let mut wc: WNDCLASSEXW = std::mem::zeroed();
+            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            wc.lpfnWndProc = Some(down_proc);
+            wc.hInstance = hinst;
+            wc.lpszClassName = class_name.as_ptr();
+            RegisterClassExW(&wc);
+            let sx = GetSystemMetrics(SM_CXSCREEN);
+            let sy = GetSystemMetrics(SM_CYSCREEN);
+            let (w, h) = (400, 190);
+            let title = win::wide("Pellin");
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                (sx - w) / 2,
+                (sy - h) / 2,
+                w,
+                h,
+                0,
+                0,
+                hinst,
+                std::ptr::null(),
+            );
+            DOWN_HWND.store(hwnd as u64, Ordering::SeqCst);
+            ShowWindow(hwnd, SW_SHOW);
+            log_line("engine-down message shown");
+        }
+    }
+
+    fn hide_engine_down() {
+        let h = DOWN_HWND.load(Ordering::SeqCst) as HWND;
+        if h != 0 {
+            unsafe {
+                DestroyWindow(h);
+            }
+            DOWN_HWND.store(0, Ordering::SeqCst);
+        }
+    }
+
+    unsafe extern "system" fn down_proc(
+        h: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_CREATE => {
+                let mk = |class: &str,
+                          text: &str,
+                          style: u32,
+                          x: i32,
+                          y: i32,
+                          w: i32,
+                          hh: i32,
+                          id: i32| {
+                    let c = win::wide(class);
+                    let t = win::wide(text);
+                    CreateWindowExW(
+                        0,
+                        c.as_ptr(),
+                        t.as_ptr(),
+                        WS_CHILD | WS_VISIBLE | style,
+                        x,
+                        y,
+                        w,
+                        hh,
+                        h,
+                        id as HWND,
+                        win::module_handle(),
+                        std::ptr::null(),
+                    )
+                };
+                mk(
+                    "STATIC",
+                    "Pellin isn't running right",
+                    SS_LEFT,
+                    16,
+                    14,
+                    360,
+                    22,
+                    0,
+                );
+                mk(
+                    "STATIC",
+                    "The part of Pellin that listens has stopped. Your takes are safe — restart Pellin to keep dictating.",
+                    SS_LEFT,
+                    16,
+                    42,
+                    360,
+                    36,
+                    0,
+                );
+                mk(
+                    "BUTTON",
+                    "Restart Pellin",
+                    BS_DEFPUSHBUTTON as u32,
+                    16,
+                    96,
+                    130,
+                    28,
+                    ID_DOWN_RESTART,
+                );
+                mk(
+                    "BUTTON",
+                    "Quit",
+                    BS_PUSHBUTTON as u32,
+                    160,
+                    96,
+                    90,
+                    28,
+                    ID_DOWN_QUIT,
+                );
+                0
+            }
+            WM_COMMAND => {
+                let id = (wparam & 0xFFFF) as i32;
+                if id == ID_DOWN_RESTART {
+                    let engine = exe_dir().join("pellin-engine.exe");
+                    let _ = std::process::Command::new(engine).spawn();
+                    log_line("engine restart requested from down-sheet");
+                    hide_engine_down();
+                } else if id == ID_DOWN_QUIT {
+                    PostQuitMessage(0);
+                }
+                0
+            }
+            WM_CLOSE => {
+                hide_engine_down();
+                0
+            }
+            WM_DESTROY => {
+                DOWN_HWND.store(0, Ordering::SeqCst);
+                0
+            }
+            _ => DefWindowProcW(h, msg, wparam, lparam),
+        }
+    }
+
+    // ------------------------------------------------------------ poll + watch
+
+    fn on_poll() {
+        let u = ui();
+        u.tick.fetch_add(1, Ordering::SeqCst);
+        let st = current_state();
+        let phase = st
+            .as_ref()
+            .map(|s| s.phase.clone())
+            .unwrap_or_else(|| "loading".to_string());
+
+        // Phase transitions get logged (the test suite greps these).
+        {
+            let mut last = u.last_phase.lock().unwrap();
+            if *last != phase {
+                log_line(&format!("phase: {phase}"));
+                *last = phase.clone();
+                if phase == "delivered" {
+                    *u.delivered_since.lock().unwrap() = Some(std::time::Instant::now());
+                }
+            }
+        }
+
+        // Placement mode: esc confirms; a starting take cancels it.
+        if u.placement.load(Ordering::SeqCst) {
+            if phase == "listening" || phase == "working" {
+                u.placement.store(false, Ordering::SeqCst);
+                capsule::hide();
+                log_line("placement cancelled by a take");
+            } else if capsule::placement_esc_pressed() {
+                capsule::end_placement_save();
+            }
+            return;
+        }
+
+        // Level history for the meter (last 5 polls while listening).
+        if phase == "listening" {
+            if let Some(s) = &st {
+                let mut hist = u.level_hist.lock().unwrap();
+                hist.push(s.level);
+                if hist.len() > 5 {
+                    hist.remove(0);
+                }
+            }
+        }
+
+        let show = matches!(
+            phase.as_str(),
+            "listening" | "working" | "delivered" | "failed"
+        );
+        if show {
+            if !capsule::visible() {
+                capsule::show_at_target();
+            } else {
+                let h = capsule::hwnd();
+                unsafe {
+                    InvalidateRect(h, std::ptr::null(), 0);
+                }
+            }
+        } else if capsule::visible() {
+            capsule::hide();
+        }
+    }
+
+    fn on_watch() {
+        let u = ui();
+        // Script/test commands for the companion's own surface.
+        for cmd in drain_commands(&exe_dir(), "commands-ui") {
+            match cmd.kind.as_str() {
+                "open_takes" => sheets::open_takes(),
+                "open_settings" => sheets::open_settings(),
+                "move_capsule" => start_placement(),
+                "quit_ui" => unsafe {
+                    PostQuitMessage(0);
+                },
+                _ => {}
+            }
+        }
+        // Engine liveness (with a startup grace period).
+        let alive = engine_alive();
+        if alive {
+            u.down_streak.store(0, Ordering::SeqCst);
+            if u.engine_down.swap(false, Ordering::SeqCst) {
+                hide_engine_down();
+                log_line("engine is back");
+            }
+        } else {
+            let started = START_TICK.load(Ordering::SeqCst);
+            if started > 0 && now_unix() - started as i64 > 5 {
+                let streak = u.down_streak.fetch_add(1, Ordering::SeqCst) + 1;
+                if streak >= 2 && !u.engine_down.swap(true, Ordering::SeqCst) {
+                    show_engine_down();
+                }
+            }
+        }
+    }
+
+    fn start_placement() {
+        let phase = current_state()
+            .map(|s| s.phase)
+            .unwrap_or_else(|| "loading".to_string());
+        if phase == "listening" || phase == "working" {
+            // Mid-take refusal (D6): the capsule is locked while a
+            // take is alive; placement requests are dropped.
+            log_line("placement refused: take in progress");
+            return;
+        }
+        ui().placement.store(true, Ordering::SeqCst);
+        capsule::show_at_target();
+        log_line("placement started");
+    }
+
+    // ------------------------------------------------------------ main window
+
+    unsafe extern "system" fn wnd_proc(
+        h: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_TRAYICON => {
+                let ev = (lparam & 0xFFFF) as u32;
+                if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
+                    show_tray_menu();
+                } else if ev == WM_LBUTTONUP {
+                    sheets::open_takes();
+                }
+                0
+            }
+            WM_COMMAND => {
+                let id = (wparam & 0xFFFF) as i32;
+                if id == MENU_TAKES {
+                    sheets::open_takes();
+                } else if id == MENU_SETTINGS {
+                    sheets::open_settings();
+                } else if id == MENU_MOVE {
+                    start_placement();
+                } else if id == MENU_REPASTE {
+                    engine_cmd("repaste", None);
+                } else if id == MENU_HANDSFREE {
+                    let phase = current_state().map(|s| s.phase).unwrap_or_default();
+                    if phase == "listening" {
+                        engine_cmd("handsfree_stop", None);
+                    } else {
+                        engine_cmd("handsfree_start", None);
+                    }
+                } else if id == MENU_QUIT {
+                    engine_cmd("quit", None);
+                    tray_remove();
+                    PostQuitMessage(0);
+                } else if (MENU_RECENT_BASE..MENU_RECENT_BASE + 5).contains(&id) {
+                    let idx = (id - MENU_RECENT_BASE) as usize;
+                    let mut takes = read_takes(&exe_dir());
+                    takes.reverse();
+                    if let Some(rec) = takes.get(idx) {
+                        if rec.outcome == "delivered" && !rec.transcript.is_empty() {
+                            win::set_clipboard_utf16(&rec.transcript);
+                            log_line(&format!("copied recent take {}", rec.id));
+                        } else {
+                            sheets::open_takes();
+                        }
+                    }
+                }
+                0
+            }
+            WM_TIMER => {
+                if wparam == TIMER_POLL {
+                    on_poll();
+                } else if wparam == TIMER_WATCH {
+                    on_watch();
+                }
+                0
+            }
+            WM_DESTROY => {
+                tray_remove();
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(h, msg, wparam, lparam),
+        }
+    }
+
+    pub fn run() -> i32 {
+        let dir = exe_dir();
+        // Single instance.
+        unsafe {
+            let name = win::wide("PellinCompanionSingleInstance");
+            let m = windows_sys::Win32::System::Threading::CreateMutexW(
+                std::ptr::null(),
+                0,
+                name.as_ptr(),
+            );
+            if m == 0 || windows_sys::Win32::Foundation::GetLastError() == 183 {
+                // ERROR_ALREADY_EXISTS — a companion is already up.
+                if m != 0 {
+                    return 0;
+                }
+            }
+        }
+        let cfg = Config::load(&dir);
+        UI.set(Ui {
+            cfg: Mutex::new(cfg),
+            last_phase: Mutex::new(String::new()),
+            level_hist: Mutex::new(Vec::new()),
+            delivered_since: Mutex::new(None),
+            placement: AtomicBool::new(false),
+            engine_down: AtomicBool::new(false),
+            down_streak: AtomicU64::new(0),
+            tick: AtomicU64::new(0),
+        })
+        .ok();
+        START_TICK.store(now_unix() as u64, Ordering::SeqCst);
+
+        unsafe {
+            let hinst = win::module_handle();
+            let class_name = win::wide("PellinCompanionWindow");
+            let mut wc: WNDCLASSEXW = std::mem::zeroed();
+            wc.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+            wc.lpfnWndProc = Some(wnd_proc);
+            wc.hInstance = hinst;
+            wc.lpszClassName = class_name.as_ptr();
+            RegisterClassExW(&wc);
+            let title = win::wide("Pellin");
+            let h = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                hinst,
+                std::ptr::null(),
+            );
+            if h == 0 {
+                log_line("companion window creation failed");
+                return 1;
+            }
+            MAIN_HWND.store(h as u64, Ordering::SeqCst);
+            capsule::create(h);
+            tray_add();
+            SetTimer(h, TIMER_POLL, 60, None);
+            SetTimer(h, TIMER_WATCH, 1000, None);
+            std::thread::spawn(|| {
+                let d = exe_dir();
+                let cfg = Config::load(&d);
+                let n = sweep_store(&d, cfg.retention_days, now_unix())
+                    + sweep_retention(&d, cfg.retention_days, now_unix());
+                if n > 0 {
+                    log_line(&format!("retention sweep deleted {n} recordings"));
+                }
+                crate::audio_loop(d);
+            });
+            log_line("companion started");
+            let mut msg: MSG = std::mem::zeroed();
+            loop {
+                let r = GetMessageW(&mut msg, 0, 0, 0);
+                if r <= 0 {
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        0
+    }
+}
+
+// ------------------------------------------------------------ recordings
+//
+// Joel's ruling (Nov 6, 2026; study SS4A): persistence, compression, and
+// aging of recordings are the companion's work, never the engine's. The
+// engine leaves raw WAV in `audio-inbox/`; this process turns it into
+// Opus at 16 kbps (about 103 KB/min vs 1,920 KB/min raw) and files it
+// into the store, on its own schedule, off the take path.
+
+fn ffmpeg_path(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("ffmpeg.exe")
+}
+
+/// Compress every settled inbox WAV into the store. Returns how many
+/// recordings were stored. Skips the take currently in flight.
+pub fn process_inbox(dir: &std::path::Path) -> usize {
+    let inbox = dir.join("audio-inbox");
+    let Ok(rd) = std::fs::read_dir(&inbox) else {
+        return 0;
+    };
+    let busy_id = read_state(dir).and_then(|s| {
+        if s.phase == "listening" || s.phase == "working" {
+            s.take_id
+        } else {
+            None
+        }
+    });
+    let mut done = 0;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("wav") {
+            continue;
+        }
+        let stem = p
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if busy_id.as_deref() == Some(stem.as_str()) {
+            continue;
+        }
+        // Let the engine's final write settle before touching the file.
+        let fresh = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .map(|t| t.elapsed().map(|d| d.as_secs() < 3).unwrap_or(false))
+            .unwrap_or(false);
+        if fresh {
+            continue;
+        }
+        if compress_one(dir, &p, &stem) {
+            done += 1;
+        }
+    }
+    done
+}
+
+fn compress_one(dir: &std::path::Path, wav: &std::path::Path, stem: &str) -> bool {
+    let ff = ffmpeg_path(dir);
+    if !ff.exists() {
+        log_line("ffmpeg.exe missing - recording left uncompressed in the inbox");
+        return false;
+    }
+    let _ = std::fs::create_dir_all(dir.join("takes"));
+    let out = dir.join("takes").join(format!("{stem}.opus"));
+    let ok = std::process::Command::new(&ff)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(wav)
+        .args([
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "16k",
+            "-application",
+            "voip",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+        ])
+        .arg(&out)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok && out.exists() {
+        let mut map = load_audio_map(dir);
+        map.stored.insert(stem.to_string(), format!("{stem}.opus"));
+        save_audio_map(dir, &map);
+        let _ = std::fs::remove_file(wav);
+        log_line(&format!("recording stored compressed: {stem}.opus"));
+        true
+    } else {
+        log_line(&format!(
+            "compression failed for {stem} - raw kept in the inbox"
+        ));
+        false
+    }
+}
+
+/// If a stored (compressed) recording needs to be decoded again, hand
+/// the engine back a plain 16 kHz WAV in the inbox first.
+pub fn ensure_retry_wav(dir: &std::path::Path, take_id: &str) {
+    let wav = dir.join("audio-inbox").join(format!("{take_id}.wav"));
+    if wav.exists() {
+        return;
+    }
+    let map = load_audio_map(dir);
+    let Some(stored) = map.stored.get(take_id) else {
+        return;
+    };
+    let ff = ffmpeg_path(dir);
+    let src = dir.join("takes").join(stored);
+    let _ = std::fs::create_dir_all(dir.join("audio-inbox"));
+    let _ = std::process::Command::new(&ff)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(&src)
+        .args(["-ar", "16000", "-ac", "1"])
+        .arg(&wav)
+        .status();
+}
+
+/// The recordings loop: compress what lands, age what expires.
+pub fn audio_loop(dir: std::path::PathBuf) {
+    let mut tick: u64 = 0;
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        tick += 1;
+        process_inbox(&dir);
+        if tick % 1800 == 900 {
+            let cfg = Config::load(&dir);
+            let n = sweep_store(&dir, cfg.retention_days, now_unix())
+                + sweep_retention(&dir, cfg.retention_days, now_unix());
+            if n > 0 {
+                log_line(&format!("retention sweep deleted {n} recordings"));
+            }
+        }
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    log_line(&format!(
+        "companion launch args: {}",
+        std::env::args().skip(1).collect::<Vec<_>>().join(" ")
+    ));
+    if std::env::args()
+        .nth(1)
+        .map(|a| a == "--sweep")
+        .unwrap_or(false)
+    {
+        let dir = exe_dir();
+        let cfg = Config::load(&dir);
+        let compressed = process_inbox(&dir);
+        let deleted = sweep_store(&dir, cfg.retention_days, now_unix())
+            + sweep_retention(&dir, cfg.retention_days, now_unix());
+        let _ = std::fs::write(
+            dir.join("sweep-result.json"),
+            serde_json::json!({"deleted": deleted, "compressed": compressed}).to_string(),
+        );
+        return std::process::ExitCode::from(0u8);
+    }
+    #[cfg(windows)]
+    {
+        std::process::ExitCode::from(app::run() as u8)
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::ExitCode::from(1u8)
+    }
+}
