@@ -24,7 +24,7 @@ jobs:
       - run: cargo fmt --all -- --check
 
   clippy:
-    name: Clippy (pellin-common)
+    name: Clippy (pellin-common + pellin-core)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +33,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p pellin-common --all-targets -- -D warnings
+      - run: cargo clippy -p pellin-core --test dictionary_unit --bin dict_corpus_check -- -D warnings
 
   test:
     name: Unit Tests
@@ -43,8 +44,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test pellin-common
         run: cargo test -p pellin-common
-      - name: Test pellin-core (--lib)
-        run: cargo test -p pellin-core --lib
+      - name: Test pellin-core (--lib + dictionary_unit)
+        run: |
+          cargo test -p pellin-core --lib
+          cargo test -p pellin-core --test dictionary_unit
 
   guardrails:
     name: Floor & Hygiene Guardrails
@@ -53,12 +56,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check floor constraints
         run: |
-          if grep -rn '#\[allow(' crates/*/src/; then
-            echo "ERROR: #[allow(...)] found in src/"
+          if grep -rnE '#\[allow\(' crates/*/src/ crates/*/tests/; then
+            echo "ERROR: #[allow(...)] found"
             exit 1
           fi
-          if grep -rnE '\b(todo|unimplemented)!\(' crates/*/src/; then
-            echo "ERROR: todo!/unimplemented! found in src/"
+          if grep -rnE '#\[ignore' crates/*/src/ crates/*/tests/; then
+            echo "ERROR: #[ignore] found"
+            exit 1
+          fi
+          if grep -rnE '\b(todo|unimplemented)!\(' crates/*/src/ crates/*/tests/; then
+            echo "ERROR: todo!/unimplemented! found"
             exit 1
           fi
           for f in README.md CONSTRAINTS.md AGENTS.md CHANGELOG.md LICENSE; do

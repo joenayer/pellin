@@ -1,0 +1,575 @@
+//! Built-in zero-latency application dictionary (ADR-003).
+//!
+//! Keeps ASR `greedy_search` completely untouched (0 ms decode penalty) and
+//! applies deterministic post-decode replacements via an immutable
+//! `AhoCorasick` (`MatchKind::LeftmostLongest`) automaton stored in a lock-free
+//! `ArcSwap` for nanosecond reads and instant hot-reload.
+//!
+//! Case-insensitive matching uses ASCII case folding for zero-allocation
+//! byte-level speed; whole-word boundaries are Unicode-aware and treat `_` as a
+//! word character so `snake_case` identifiers are never mangled.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError, MatchKind};
+use arc_swap::ArcSwap;
+use serde::{Deserialize, Serialize};
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Lifecycle status of a dictionary entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryStatus {
+    /// Approved by the user and eligible for post-decode replacement.
+    Active,
+    /// Queued for review; never applied until explicitly approved.
+    Staged,
+}
+
+/// Origin of a dictionary entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntrySource {
+    /// Added directly by the user.
+    Manual,
+    /// Imported from a legacy `corrections.txt` or external file.
+    Imported,
+    /// Suggested automatically (e.g., from a user edit); starts `Staged`.
+    Suggested,
+}
+
+/// A single spoken-to-written replacement rule in the user's dictionary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DictionaryEntry {
+    /// Stable entry identifier.
+    pub id: String,
+    /// Spoken surface variants that trigger this replacement.
+    pub spoken: Vec<String>,
+    /// Exact written form to paste when matched.
+    pub written: String,
+    /// When `true`, matches only exact byte-for-byte casing of `spoken`.
+    /// When `false`, uses ASCII case-insensitive matching.
+    pub case_sensitive: bool,
+    /// When `true`, requires Unicode word boundaries (with `_` treated as a word char).
+    pub whole_word: bool,
+    /// Allows temporarily disabling an active entry without deleting it.
+    pub enabled: bool,
+    /// Approval status (`Active` vs `Staged`).
+    pub status: EntryStatus,
+    /// Provenance of the entry.
+    pub source: EntrySource,
+}
+
+/// Persistent store of active and staged dictionary entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DictionaryStore {
+    entries: Vec<DictionaryEntry>,
+}
+
+impl DictionaryStore {
+    /// Creates an empty dictionary store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns a read-only view of all stored entries.
+    #[must_use]
+    pub fn entries(&self) -> &[DictionaryEntry] {
+        &self.entries
+    }
+
+    /// Appends a fully constructed entry to the store.
+    pub fn add_entry(&mut self, entry: DictionaryEntry) {
+        self.entries.push(entry);
+    }
+
+    /// Adds a candidate entry in `Staged` status; never activates automatically.
+    pub fn stage_candidate(
+        &mut self,
+        spoken: Vec<String>,
+        written: String,
+        source: EntrySource,
+    ) -> String {
+        let id = next_entry_id(&written);
+        self.entries.push(DictionaryEntry {
+            id: id.clone(),
+            spoken,
+            written,
+            case_sensitive: false,
+            whole_word: true,
+            enabled: true,
+            status: EntryStatus::Staged,
+            source,
+        });
+        id
+    }
+
+    /// Moves a `Staged` entry to `Active` after explicit user approval.
+    /// Returns `true` only if a staged entry transitioned to `Active`.
+    pub fn approve(&mut self, id: &str) -> bool {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && e.status == EntryStatus::Staged)
+        {
+            entry.status = EntryStatus::Active;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Rejects and removes a `Staged` entry; leaves `Active` entries untouched.
+    pub fn reject(&mut self, id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries
+            .retain(|e| !(e.id == id && e.status == EntryStatus::Staged));
+        self.entries.len() < before
+    }
+
+    /// Enables or disables an entry by ID.
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) -> bool {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
+            entry.enabled = enabled;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Removes an entry of any status by ID.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.id != id);
+        self.entries.len() < before
+    }
+
+    /// Persists the store atomically via exclusive sibling temp file + `sync_all` + rename.
+    pub fn save_atomic_json(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let payload = serde_json::to_vec_pretty(self)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("dictionary.json");
+        let tmp_name = format!(
+            ".{file_name}.{}.{}.tmp",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+
+        let write_result = (|| -> io::Result<()> {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
+            file.write_all(&payload)?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+
+        #[cfg(unix)]
+        if let Some(parent) = path.parent() {
+            let dir_path = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            if let Ok(dir) = fs::File::open(dir_path) {
+                let _ = dir.sync_all();
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Loads a previously saved `dictionary.json` store.
+    pub fn load_json(path: &Path) -> io::Result<Self> {
+        let bytes = fs::read(path)?;
+        serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+
+    /// Imports legacy `corrections.txt` (`heard -> written` or bare `written` lines).
+    ///
+    /// Strips `#` comments at start-of-line or preceded by whitespace (preserving terms
+    /// like `C#` and `F#`), deduplicates on ASCII-lowercased `spoken` key (keep-first),
+    /// and returns the number of newly added entries.
+    pub fn import_corrections_txt(&mut self, text: &str, status: EntryStatus) -> usize {
+        let mut seen_spoken: HashSet<String> = self
+            .entries
+            .iter()
+            .flat_map(|e| e.spoken.iter().map(|sp| sp.trim().to_ascii_lowercase()))
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let mut added = 0usize;
+        for raw_line in text.lines() {
+            let line = strip_comment(raw_line).trim();
+            if line.is_empty() {
+                continue;
+            }
+            let (spoken, written, is_bare) = if let Some((heard, correct)) = line.split_once("->") {
+                let heard = heard.trim();
+                let correct = correct.trim();
+                if heard.is_empty() || correct.is_empty() {
+                    continue;
+                }
+                (heard.to_string(), correct.to_string(), false)
+            } else {
+                (line.to_string(), line.to_string(), true)
+            };
+
+            let key = spoken.to_ascii_lowercase();
+            if !seen_spoken.insert(key) {
+                continue;
+            }
+
+            // A bare all-lowercase word from corrections.txt is a vocabulary hint, not a
+            // rule to downgrade already-capitalized text (e.g., "Claude" -> "claude").
+            let case_sensitive = is_bare && !written.chars().any(char::is_uppercase);
+
+            let id = next_entry_id(&written);
+            self.entries.push(DictionaryEntry {
+                id,
+                spoken: vec![spoken],
+                written,
+                case_sensitive,
+                whole_word: true,
+                enabled: true,
+                status,
+                source: EntrySource::Imported,
+            });
+            added += 1;
+        }
+        added
+    }
+
+    /// Exports `Active` + `enabled` entries with non-empty spoken/written text
+    /// in `corrections.txt` format.
+    #[must_use]
+    pub fn export_corrections_txt(&self) -> String {
+        let mut out = String::new();
+        let mut seen_spoken: HashSet<String> = HashSet::new();
+        for entry in &self.entries {
+            if entry.status != EntryStatus::Active || !entry.enabled {
+                continue;
+            }
+            let written = entry.written.trim();
+            if written.is_empty() {
+                continue;
+            }
+            for spoken in &entry.spoken {
+                let spoken = spoken.trim();
+                if spoken.is_empty() || !seen_spoken.insert(spoken.to_ascii_lowercase()) {
+                    continue;
+                }
+                if spoken == written {
+                    out.push_str(written);
+                } else {
+                    out.push_str(spoken);
+                    out.push_str(" -> ");
+                    out.push_str(written);
+                }
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CompiledRule {
+    raw_spoken: String,
+    written: String,
+    case_sensitive: bool,
+    whole_word: bool,
+}
+
+/// Immutable compiled dictionary ready for lock-free concurrent reads.
+#[derive(Debug)]
+pub struct CompiledDictionary {
+    automaton: Option<AhoCorasick>,
+    rules: Vec<CompiledRule>,
+    /// Fallback index by lowercased first byte, sorted by descending `raw_spoken.len()`.
+    /// Consulted only when the `LeftmostLongest` hit at `abs_start` fails boundary or case checks.
+    by_first_byte: HashMap<u8, Vec<usize>>,
+}
+
+impl CompiledDictionary {
+    /// Compiles all `Active` + `enabled` entries with non-empty spoken/written text.
+    ///
+    /// Deduplicates conflicting ASCII-lowercased `spoken` keys (keep-first) so no
+    /// unreachable shadowed rules are compiled.
+    pub fn compile(entries: &[DictionaryEntry]) -> Result<Self, BuildError> {
+        let mut patterns: Vec<String> = Vec::new();
+        let mut rules: Vec<CompiledRule> = Vec::new();
+        let mut seen_spoken: HashSet<String> = HashSet::new();
+
+        for entry in entries {
+            if entry.status != EntryStatus::Active || !entry.enabled {
+                continue;
+            }
+            let written = entry.written.trim();
+            if written.is_empty() {
+                continue;
+            }
+            for spoken in &entry.spoken {
+                let trimmed = spoken.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if !seen_spoken.insert(trimmed.to_ascii_lowercase()) {
+                    continue;
+                }
+                patterns.push(trimmed.to_string());
+                rules.push(CompiledRule {
+                    raw_spoken: trimmed.to_string(),
+                    written: written.to_string(),
+                    case_sensitive: entry.case_sensitive,
+                    whole_word: entry.whole_word,
+                });
+            }
+        }
+
+        let automaton = if patterns.is_empty() {
+            None
+        } else {
+            Some(
+                AhoCorasickBuilder::new()
+                    .ascii_case_insensitive(true)
+                    .match_kind(MatchKind::LeftmostLongest)
+                    .build(&patterns)?,
+            )
+        };
+
+        let mut by_first_byte: HashMap<u8, Vec<usize>> = HashMap::new();
+        for (idx, rule) in rules.iter().enumerate() {
+            if let Some(&b) = rule.raw_spoken.as_bytes().first() {
+                by_first_byte
+                    .entry(b.to_ascii_lowercase())
+                    .or_default()
+                    .push(idx);
+            }
+        }
+        for bucket in by_first_byte.values_mut() {
+            bucket.sort_by(|&a, &b| {
+                rules[b]
+                    .raw_spoken
+                    .len()
+                    .cmp(&rules[a].raw_spoken.len())
+                    .then_with(|| a.cmp(&b))
+            });
+        }
+
+        Ok(Self {
+            automaton,
+            rules,
+            by_first_byte,
+        })
+    }
+
+    /// Applies all compiled rules to `text`, returning the rewritten string.
+    #[must_use]
+    pub fn apply(&self, text: &str) -> String {
+        self.apply_with_stats(text).0
+    }
+
+    /// Applies all compiled rules to `text`, returning `(rewritten, replacement_count)`.
+    #[must_use]
+    pub fn apply_with_stats(&self, text: &str) -> (String, usize) {
+        let Some(ac) = &self.automaton else {
+            return (text.to_string(), 0);
+        };
+        if text.is_empty() {
+            return (String::new(), 0);
+        }
+
+        let mut out = String::with_capacity(text.len());
+        let mut cursor = 0usize;
+        let mut replacements = 0usize;
+
+        while cursor < text.len() {
+            let Some(mat) = ac.find(&text[cursor..]) else {
+                out.push_str(&text[cursor..]);
+                break;
+            };
+
+            let abs_start = cursor + mat.start();
+            let abs_end = cursor + mat.end();
+            let primary_idx = mat.pattern().as_usize();
+            let primary = &self.rules[primary_idx];
+
+            let chosen = if rule_matches_at(text, abs_start, abs_end, primary) {
+                Some((primary, abs_end))
+            } else {
+                self.find_fallback_at(text, abs_start, primary_idx)
+            };
+
+            if let Some((rule, end)) = chosen {
+                out.push_str(&text[cursor..abs_start]);
+                let matched = &text[abs_start..end];
+                if matched != rule.written {
+                    replacements += 1;
+                }
+                out.push_str(&rule.written);
+                cursor = end;
+            } else {
+                let next_char_len = text[abs_start..].chars().next().map_or(1, char::len_utf8);
+                let advance_to = abs_start + next_char_len;
+                out.push_str(&text[cursor..advance_to]);
+                cursor = advance_to;
+            }
+        }
+
+        (out, replacements)
+    }
+
+    fn find_fallback_at<'a>(
+        &'a self,
+        text: &str,
+        abs_start: usize,
+        skip_idx: usize,
+    ) -> Option<(&'a CompiledRule, usize)> {
+        let first = text.as_bytes().get(abs_start)?.to_ascii_lowercase();
+        let bucket = self.by_first_byte.get(&first)?;
+        for &idx in bucket {
+            if idx == skip_idx {
+                continue;
+            }
+            let rule = &self.rules[idx];
+            let end = abs_start + rule.raw_spoken.len();
+            if end > text.len() || !text.is_char_boundary(end) {
+                continue;
+            }
+            let candidate = &text[abs_start..end];
+            if candidate.eq_ignore_ascii_case(&rule.raw_spoken)
+                && rule_matches_at(text, abs_start, end, rule)
+            {
+                return Some((rule, end));
+            }
+        }
+        None
+    }
+
+    /// Returns the number of active compiled replacement rules.
+    #[must_use]
+    pub fn rule_count(&self) -> usize {
+        self.rules.len()
+    }
+}
+
+/// Thread-safe, lock-free hot-reloadable dictionary handle backed by `ArcSwap`.
+#[derive(Debug)]
+pub struct LiveDictionary {
+    inner: ArcSwap<CompiledDictionary>,
+}
+
+impl LiveDictionary {
+    /// Compiles `store` into a new `LiveDictionary`.
+    pub fn try_new(store: &DictionaryStore) -> Result<Self, BuildError> {
+        let compiled = CompiledDictionary::compile(store.entries())?;
+        Ok(Self {
+            inner: ArcSwap::from_pointee(compiled),
+        })
+    }
+
+    /// Recompiles `store` and atomically swaps the active automaton without blocking readers.
+    pub fn try_reload(&self, store: &DictionaryStore) -> Result<(), BuildError> {
+        let next = Arc::new(CompiledDictionary::compile(store.entries())?);
+        self.inner.store(next);
+        Ok(())
+    }
+
+    /// Applies the currently loaded dictionary to `text`.
+    #[must_use]
+    pub fn apply(&self, text: &str) -> String {
+        self.inner.load().apply(text)
+    }
+
+    /// Applies the currently loaded dictionary to `text`, returning `(rewritten, replacement_count)`.
+    #[must_use]
+    pub fn apply_with_stats(&self, text: &str) -> (String, usize) {
+        self.inner.load().apply_with_stats(text)
+    }
+
+    /// Returns the number of active rules in the currently loaded dictionary.
+    #[must_use]
+    pub fn rule_count(&self) -> usize {
+        self.inner.load().rule_count()
+    }
+}
+
+fn rule_matches_at(text: &str, start: usize, end: usize, rule: &CompiledRule) -> bool {
+    let boundary_ok = !rule.whole_word || is_unicode_word_boundary(text, start, end);
+    let case_ok = !rule.case_sensitive || text[start..end] == rule.raw_spoken;
+    boundary_ok && case_ok
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn is_unicode_word_boundary(text: &str, start: usize, end: usize) -> bool {
+    let left_ok = text[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !is_word_char(c));
+    let right_ok = text[end..].chars().next().is_none_or(|c| !is_word_char(c));
+    left_ok && right_ok
+}
+
+/// Strips `#` comments only when `#` begins the line (after optional whitespace)
+/// or is preceded by ASCII whitespace, preserving terms like `C#` and `F#`.
+fn strip_comment(raw_line: &str) -> &str {
+    let trimmed_start = raw_line.trim_start();
+    if trimmed_start.starts_with('#') {
+        return "";
+    }
+    let bytes = raw_line.as_bytes();
+    for i in 1..bytes.len() {
+        if bytes[i] == b'#' && bytes[i - 1].is_ascii_whitespace() {
+            return &raw_line[..i];
+        }
+    }
+    raw_line
+}
+
+fn next_entry_id(written: &str) -> String {
+    let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let slug: String = written
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(16)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if slug.is_empty() {
+        format!("entry-{seq}")
+    } else {
+        format!("{slug}-{seq}")
+    }
+}
