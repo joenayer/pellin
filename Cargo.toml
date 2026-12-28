@@ -5,6 +5,7 @@ members = [
     "crates/pellin-common",
     "crates/pellin-engine",
     "crates/pellin-companion",
+    "crates/pellin",
 ]
 
 [workspace.package]

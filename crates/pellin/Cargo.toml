@@ -1,0 +1,13 @@
+[package]
+name = "pellin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unified single-binary Pellin dictation supervisor and isolated --engine decode worker (ADR-001)."
+
+[dependencies]
+pellin-common = { path = "../pellin-common" }
+pellin-core = { path = "../pellin-core" }
+
+[lints]
+workspace = true
