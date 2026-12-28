@@ -332,10 +332,10 @@ fn write_atomic_exclusive(path: &Path, bytes: &[u8]) -> io::Result<()> {
 fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
-        for attempt in 0..4 {
+        for attempt in 0..3 {
             match fs::rename(src, dst) {
                 Ok(()) => return Ok(()),
-                Err(err) if err.kind() == io::ErrorKind::PermissionDenied && attempt < 3 => {
+                Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
                     std::thread::sleep(std::time::Duration::from_millis(15 * (attempt + 1)));
                 }
                 Err(err) => return Err(err),
