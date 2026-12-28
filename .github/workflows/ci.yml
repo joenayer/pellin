@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: Clippy (pellin-common)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p pellin-common --all-targets -- -D warnings
+
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test pellin-common
+        run: cargo test -p pellin-common
+      - name: Test pellin-core (--lib)
+        run: cargo test -p pellin-core --lib
+
+  guardrails:
+    name: Floor & Hygiene Guardrails
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check floor constraints
+        run: |
+          if grep -rn '#\[allow(' crates/*/src/; then
+            echo "ERROR: #[allow(...)] found in src/"
+            exit 1
+          fi
+          if grep -rnE '\b(todo|unimplemented)!\(' crates/*/src/; then
+            echo "ERROR: todo!/unimplemented! found in src/"
+            exit 1
+          fi
+          for f in README.md CONSTRAINTS.md AGENTS.md CHANGELOG.md LICENSE; do
+            test -f "$f"
+          done
