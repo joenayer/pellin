@@ -20,11 +20,15 @@ pub mod framegate;
 pub mod handsfree;
 pub mod initqueue;
 pub mod instanceguard;
+pub mod job_object;
 pub mod priority;
 pub mod silence;
+pub mod supervisor;
 pub mod surfacewait;
+pub mod take_lifecycle;
 pub mod tones;
 pub mod watchdog;
+pub mod worker_ipc;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
