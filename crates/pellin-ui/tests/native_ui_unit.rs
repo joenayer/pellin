@@ -1,0 +1,365 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use pellin_common::take_lifecycle::{TakeStatus, TakeStore};
+use pellin_core::dictionary::{DictionaryStore, EntryStatus, LiveDictionary};
+use pellin_ui::app::{ActiveSheet, AppViewModel};
+use pellin_ui::capsule::{CapsuleAction, CapsuleModel};
+use pellin_ui::platform::{
+    detect_linux_compositor, scale_dp_to_px, HeadlessSurfaceAdapter, LinuxCompositor,
+    NativeSurfaceAdapter,
+};
+use pellin_ui::sheets::{DictationAction, MyWordsModel, PastDictationsModel, SettingsModel};
+use pellin_ui::vocab::{
+    contains_forbidden_vocabulary, ACTION_PASTE, ACTION_PASTE_AGAIN, ACTION_TRY_AGAIN,
+    CAPSULE_HAS_LOGO, LABEL_SHORTCUT_KEY, SHEET_MY_WORDS, SHEET_PAST_DICTATIONS, SHEET_SETTINGS,
+};
+
+fn unique_temp_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("pellin-ui-{tag}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+#[test]
+fn fixed_ui_vocabulary_and_logo_free_capsule_invariants_hold() {
+    assert_eq!(ACTION_PASTE, "Paste");
+    assert_eq!(ACTION_TRY_AGAIN, "Try again");
+    assert_eq!(ACTION_PASTE_AGAIN, "Paste again");
+    assert_eq!(SHEET_PAST_DICTATIONS, "Past dictations");
+    assert_eq!(SHEET_MY_WORDS, "My words");
+    assert_eq!(SHEET_SETTINGS, "Settings");
+    assert_eq!(LABEL_SHORTCUT_KEY, "Shortcut key");
+    const { assert!(!CAPSULE_HAS_LOGO, "capsule must never render a logo") };
+
+    assert!(contains_forbidden_vocabulary("Deliver"));
+    assert!(contains_forbidden_vocabulary("Deliver again"));
+    assert!(contains_forbidden_vocabulary("Delivering now"));
+    assert!(contains_forbidden_vocabulary("Delivery failed"));
+    assert!(!contains_forbidden_vocabulary(ACTION_PASTE));
+    assert!(!contains_forbidden_vocabulary(ACTION_PASTE_AGAIN));
+}
+
+#[test]
+fn capsule_state_machine_never_steals_focus_and_never_shows_logo() {
+    let mut capsule = CapsuleModel::new();
+    let hidden = capsule.render_spec();
+    assert!(!hidden.visible);
+    assert!(!hidden.has_logo);
+    assert!(hidden.no_activate);
+    assert!(hidden.topmost);
+
+    // Non-finite audio level is clamped safely to 0.0
+    capsule.start_listening(f32::NAN, false);
+    let nan_spec = capsule.render_spec();
+    assert!(nan_spec.meter_bars.iter().all(|&b| b == 0.0));
+
+    capsule.start_listening(1.5, true);
+    let listening = capsule.render_spec();
+    assert!(listening.visible);
+    assert!(!listening.has_logo);
+    assert!(listening
+        .meter_bars
+        .iter()
+        .all(|&b| (0.0..=1.0).contains(&b)));
+    assert!(!contains_forbidden_vocabulary(&listening.primary_label));
+
+    capsule.mark_pasted("Hello Pellin");
+    let pasted = capsule.render_spec();
+    assert!(pasted.visible);
+    assert!(!pasted.has_logo);
+    assert!(!contains_forbidden_vocabulary(&pasted.primary_label));
+
+    capsule.mark_recoverable_failure("take-001", "worker crashed mid-decode");
+    let failed = capsule.render_spec();
+    assert!(failed.visible);
+    assert!(!failed.has_logo);
+    assert_eq!(failed.primary_label, ACTION_TRY_AGAIN);
+    assert_eq!(
+        failed.secondary_action,
+        Some(CapsuleAction::TryAgain {
+            take_id: "take-001".to_string()
+        })
+    );
+
+    capsule.dismiss();
+    assert!(!capsule.render_spec().visible);
+}
+
+#[test]
+fn past_dictations_surfaces_try_again_for_orphaned_and_paste_again_for_delivered() {
+    let dir = unique_temp_dir("past-dictations");
+    let store = TakeStore::new(&dir).expect("open take store");
+
+    let t1 = store.begin_recording("take-100").expect("begin t1");
+    store
+        .commit_audio(&t1.take_id, b"RIFF-audio-1")
+        .expect("commit t1");
+    store
+        .mark_delivered(
+            &t1.take_id,
+            "shipped text".to_string(),
+            "shipped text".to_string(),
+        )
+        .expect("delivered");
+
+    // Delivered take with empty text must NOT offer Paste again
+    let t_empty = store.begin_recording("take-150").expect("begin t_empty");
+    store
+        .commit_audio(&t_empty.take_id, b"RIFF-audio-empty")
+        .expect("commit t_empty");
+    store
+        .mark_delivered(&t_empty.take_id, String::new(), String::new())
+        .expect("delivered empty");
+
+    let t2 = store.begin_recording("take-200").expect("begin t2");
+    store
+        .commit_audio(&t2.take_id, b"RIFF-audio-2")
+        .expect("commit t2");
+    // Simulate startup crash recovery marking t2 orphaned with intact audio
+    let orphaned = store.recover_orphans_on_startup().expect("recover");
+    assert_eq!(orphaned.len(), 1);
+
+    let mut sheet = PastDictationsModel::new();
+    sheet.refresh(&store).expect("refresh sheet");
+    assert_eq!(sheet.title(), SHEET_PAST_DICTATIONS);
+    assert_eq!(sheet.orphaned_count(), 1);
+    assert_eq!(sheet.rows().len(), 3);
+
+    let row_200 = sheet
+        .rows()
+        .iter()
+        .find(|r| r.take_id == "take-200")
+        .expect("take-200");
+    assert_eq!(row_200.status, TakeStatus::Orphaned);
+    assert!(row_200.audio_available);
+    assert_eq!(row_200.primary_action, Some(DictationAction::TryAgain));
+    assert_eq!(row_200.action_label(), Some(ACTION_TRY_AGAIN));
+
+    let row_150 = sheet
+        .rows()
+        .iter()
+        .find(|r| r.take_id == "take-150")
+        .expect("take-150");
+    assert_eq!(row_150.status, TakeStatus::Delivered);
+    assert_eq!(row_150.primary_action, None);
+
+    let row_100 = sheet
+        .rows()
+        .iter()
+        .find(|r| r.take_id == "take-100")
+        .expect("take-100");
+    assert_eq!(row_100.status, TakeStatus::Delivered);
+    assert_eq!(row_100.primary_action, Some(DictationAction::PasteAgain));
+    assert_eq!(row_100.action_label(), Some(ACTION_PASTE_AGAIN));
+    assert!(!contains_forbidden_vocabulary(
+        row_100.action_label().expect("label")
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn my_words_enforces_staged_to_active_sovereignty_trimming_and_transactional_rollback() {
+    let dir = unique_temp_dir("my-words");
+    let dict_path = dir.join("dictionary.json");
+    let live = Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty live"));
+
+    let mut my_words = MyWordsModel::load_or_new(&dict_path, Arc::clone(&live)).expect("load");
+    assert_eq!(my_words.title(), SHEET_MY_WORDS);
+
+    // Reject empty/whitespace-only spoken or written inputs
+    assert!(my_words
+        .stage_candidate("   ", "Pellin", false, true)
+        .is_err());
+    assert!(my_words
+        .stage_candidate("pelen", "   ", false, true)
+        .is_err());
+
+    // Staging trims whitespace and must NOT activate in LiveDictionary
+    let staged_id = my_words
+        .stage_candidate("  pelen  ", "  Pellin  ", false, true)
+        .expect("stage");
+    assert_eq!(my_words.staged_entries().len(), 1);
+    assert_eq!(my_words.staged_entries()[0].spoken, vec!["pelen"]);
+    assert_eq!(my_words.staged_entries()[0].written, "Pellin");
+    assert_eq!(my_words.active_entries().len(), 0);
+    assert_eq!(live.apply("open pelen now"), "open pelen now");
+
+    // Explicit approval promotes Staged -> Active, persists atomically, and hot-reloads LiveDictionary
+    my_words.approve_staged(&staged_id).expect("approve");
+    assert_eq!(my_words.staged_entries().len(), 0);
+    assert_eq!(my_words.active_entries().len(), 1);
+    assert_eq!(live.apply("open pelen now"), "open Pellin now");
+
+    // Reload from disk in a fresh model to confirm atomic persistence
+    let reloaded_live =
+        Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty live"));
+    let reloaded =
+        MyWordsModel::load_or_new(&dict_path, Arc::clone(&reloaded_live)).expect("reload");
+    assert_eq!(reloaded.active_entries().len(), 1);
+    assert_eq!(reloaded_live.apply("open pelen now"), "open Pellin now");
+
+    // Rejecting a second staged entry leaves active rules untouched
+    let rejected_id = my_words
+        .stage_candidate("rustlang", "RustLang", false, true)
+        .expect("stage 2");
+    my_words.reject_staged(&rejected_id).expect("reject");
+    assert_eq!(my_words.staged_entries().len(), 0);
+    assert_eq!(live.apply("rustlang"), "rustlang");
+
+    // Import / export corrections.txt works seamlessly
+    let imported = my_words
+        .import_corrections_txt("claude code -> Claude Code\n# comment\nC#")
+        .expect("import");
+    assert_eq!(imported, 2);
+    assert_eq!(
+        live.apply("using claude code with c#"),
+        "using Claude Code with C#"
+    );
+    let exported = my_words.export_corrections_txt();
+    assert!(exported.contains("pelen -> Pellin"));
+    assert!(exported.contains("claude code -> Claude Code"));
+
+    // Verify JSON store file parses cleanly via DictionaryStore::load_json
+    let disk_store = DictionaryStore::load_json(&dict_path).expect("load_json");
+    let active_count = disk_store
+        .entries()
+        .iter()
+        .filter(|e| e.status == EntryStatus::Active)
+        .count();
+    assert_eq!(active_count, 3);
+
+    // Transactional rollback: if target path is an existing directory, save fails and
+    // in-memory state must remain unchanged (zero drift).
+    let unwritable_path = dir.join("blocked-dir");
+    std::fs::create_dir_all(&unwritable_path).expect("create blocking dir");
+    let bad_live = Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty"));
+    // Point directly to a path inside a non-existent parent or directory-as-file
+    let mut bad_model =
+        MyWordsModel::load_or_new(dir.join("rollback.json"), Arc::clone(&bad_live)).expect("init");
+    let ok_id = bad_model
+        .stage_candidate("alpha", "Alpha", false, true)
+        .expect("stage ok");
+    bad_model.approve_staged(&ok_id).expect("approve ok");
+    assert_eq!(bad_model.active_entries().len(), 1);
+
+    // Replace rollback.json with a directory so subsequent save_atomic_json fails
+    std::fs::remove_file(dir.join("rollback.json")).expect("rm file");
+    std::fs::create_dir(dir.join("rollback.json")).expect("mkdir at file path");
+    assert!(bad_model
+        .stage_candidate("beta", "Beta", false, true)
+        .is_err());
+    assert_eq!(
+        bad_model.staged_entries().len(),
+        0,
+        "failed save must not leave staged entry in memory"
+    );
+    assert_eq!(bad_model.active_entries().len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_enforces_verbatim_first_and_ai_app_cleanup_block() {
+    let mut settings = SettingsModel::default();
+    assert_eq!(settings.title(), SHEET_SETTINGS);
+    assert_eq!(settings.shortcut_label(), LABEL_SHORTCUT_KEY);
+    assert!(settings.verbatim_first());
+    assert!(!settings.cleanup_opt_in);
+    assert!(settings.attached_numbers_only());
+    assert!(!settings.effective_cleanup(false));
+    assert!(!settings.effective_cleanup(true));
+
+    // Even when user explicitly opts in to cleanup, AI apps ALWAYS receive zero cleanup (ADR-004)
+    settings.set_cleanup_opt_in(true);
+    assert!(settings.effective_cleanup(false));
+    assert!(!settings.effective_cleanup(true));
+}
+
+#[test]
+fn linux_compositor_detection_and_dpi_scaling_match_adr_002() {
+    // GNOME/Mutter on Wayland does not support wlr-layer-shell -> must use fallback
+    assert_eq!(
+        detect_linux_compositor(Some("ubuntu:GNOME"), Some("wayland-0")),
+        LinuxCompositor::GnomeMutter
+    );
+    assert!(!LinuxCompositor::GnomeMutter.supports_layer_shell());
+
+    // Wayland with missing/empty XDG_CURRENT_DESKTOP falls back conservatively to Unknown
+    assert_eq!(
+        detect_linux_compositor(None, Some("wayland-0")),
+        LinuxCompositor::Unknown
+    );
+    assert_eq!(
+        detect_linux_compositor(Some(""), Some("wayland-0")),
+        LinuxCompositor::Unknown
+    );
+    assert!(!LinuxCompositor::Unknown.supports_layer_shell());
+
+    // Whitespace-only WAYLAND_DISPLAY is treated as X11
+    assert_eq!(
+        detect_linux_compositor(Some("GNOME"), Some("   ")),
+        LinuxCompositor::X11
+    );
+
+    // wlroots compositors (Hyprland, Sway) & KDE Plasma support layer-shell
+    assert_eq!(
+        detect_linux_compositor(Some("Hyprland"), Some("wayland-1")),
+        LinuxCompositor::Wlroots
+    );
+    assert!(LinuxCompositor::Wlroots.supports_layer_shell());
+
+    assert_eq!(
+        detect_linux_compositor(Some("KDE"), Some("wayland-0")),
+        LinuxCompositor::KdePlasma
+    );
+    assert!(LinuxCompositor::KdePlasma.supports_layer_shell());
+
+    assert_eq!(
+        detect_linux_compositor(Some("XFCE"), None),
+        LinuxCompositor::X11
+    );
+
+    // DPI scaling (96 DPI = 100%, 144 DPI = 150%, 192 DPI = 200%, 0 DPI falls back to 96)
+    assert_eq!(scale_dp_to_px(120, 96), 120);
+    assert_eq!(scale_dp_to_px(120, 144), 180);
+    assert_eq!(scale_dp_to_px(120, 192), 240);
+    assert_eq!(scale_dp_to_px(120, 0), 120);
+}
+
+#[test]
+fn app_view_model_syncs_capsule_sheet_switches_and_sheet_close() {
+    let dir = unique_temp_dir("app-vm");
+    let store = TakeStore::new(&dir).expect("open store");
+    let live = Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty live"));
+    let dict_path = dir.join("dictionary.json");
+
+    let mut vm = AppViewModel::new(dict_path, live).expect("create vm");
+    let mut adapter = HeadlessSurfaceAdapter::default();
+
+    vm.capsule_mut().start_listening(0.6, false);
+    vm.open_sheet(ActiveSheet::PastDictations, &store)
+        .expect("open past dictations");
+    vm.sync_surface(&mut adapter).expect("sync 1");
+
+    // Closing the sheet must propagate ActiveSheet::None to the adapter
+    vm.open_sheet(ActiveSheet::None, &store)
+        .expect("close sheet");
+    vm.sync_surface(&mut adapter).expect("sync 2");
+
+    assert_eq!(adapter.rendered_capsules.len(), 2);
+    assert!(!adapter.rendered_capsules[0].has_logo);
+    assert_eq!(
+        adapter.opened_sheets,
+        vec![ActiveSheet::PastDictations, ActiveSheet::None]
+    );
+    assert!(!adapter.backend_info().uses_webview());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

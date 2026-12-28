@@ -24,7 +24,7 @@ jobs:
       - run: cargo fmt --all -- --check
 
   clippy:
-    name: Clippy (pellin-common + pellin-core + pellin)
+    name: Clippy (pellin-common + pellin-core + pellin-ui + pellin)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +34,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p pellin-common --all-targets -- -D warnings
       - run: cargo clippy -p pellin-core --test dictionary_unit --bin dict_corpus_check -- -D warnings
+      - run: cargo clippy -p pellin-ui --all-targets -- -D warnings
       - run: cargo clippy -p pellin --all-targets -- -D warnings
 
   test:
@@ -49,18 +50,20 @@ jobs:
         run: |
           cargo test -p pellin-core --lib
           cargo test -p pellin-core --test dictionary_unit
+      - name: Test pellin-ui (pure-Rust native UI view-model & adapters)
+        run: cargo test -p pellin-ui
       - name: Test pellin (single-binary supervisor/worker)
         run: cargo test -p pellin
 
   windows-check:
-    name: Windows Target Check (Job Object & Supervisor)
+    name: Windows Target Check (Job Object, Supervisor & Native UI)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check -p pellin-common --all-targets
-      - run: cargo test -p pellin-common
+      - run: cargo check -p pellin-common -p pellin-ui --all-targets
+      - run: cargo test -p pellin-common -p pellin-ui
 
   guardrails:
     name: Floor & Hygiene Guardrails

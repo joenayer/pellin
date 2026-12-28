@@ -1,0 +1,17 @@
+[package]
+name = "pellin-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust native UI view-model, fixed-vocabulary sheets, and thin OS surface adapters for Pellin (ADR-002, zero WebView2)."
+
+[dependencies]
+pellin-common = { path = "../pellin-common" }
+pellin-core = { path = "../pellin-core" }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[lints]
+workspace = true

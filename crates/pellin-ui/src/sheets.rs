@@ -1,0 +1,359 @@
+//! Pure-Rust view-models for Pellin's three native sheets:
+//! `Past dictations`, `My words`, and `Settings`.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
+use pellin_core::dictionary::{
+    CompiledDictionary, DictionaryEntry, DictionaryStore, EntrySource, EntryStatus, LiveDictionary,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::vocab::{
+    ACTION_PASTE_AGAIN, ACTION_TRY_AGAIN, LABEL_SHORTCUT_KEY, SHEET_MY_WORDS,
+    SHEET_PAST_DICTATIONS, SHEET_SETTINGS,
+};
+
+/// Action button offered on a row in `Past dictations`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DictationAction {
+    /// Re-run decode on an orphaned or failed take whose WAV audio is intact.
+    TryAgain,
+    /// Paste previously decoded text again.
+    PasteAgain,
+}
+
+/// Display row in `Past dictations`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DictationRow {
+    pub take_id: String,
+    pub created_unix_ms: u64,
+    pub status: TakeStatus,
+    pub display_text: String,
+    pub audio_available: bool,
+    pub primary_action: Option<DictationAction>,
+}
+
+impl DictationRow {
+    /// Returns the fixed UI vocabulary label for the row's primary action.
+    pub fn action_label(&self) -> Option<&'static str> {
+        match self.primary_action {
+            Some(DictationAction::TryAgain) => Some(ACTION_TRY_AGAIN),
+            Some(DictationAction::PasteAgain) => Some(ACTION_PASTE_AGAIN),
+            None => None,
+        }
+    }
+
+    fn from_record(rec: TakeRecord) -> Self {
+        let audio_available = rec
+            .wav_path
+            .metadata()
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false);
+
+        let has_pasteable_text = rec
+            .delivered_text
+            .as_deref()
+            .or(rec.raw_text.as_deref())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+
+        let primary_action = match rec.status {
+            TakeStatus::Delivered if has_pasteable_text => Some(DictationAction::PasteAgain),
+            TakeStatus::Orphaned | TakeStatus::Failed if audio_available => {
+                Some(DictationAction::TryAgain)
+            }
+            _ => None,
+        };
+
+        let display_text = rec
+            .delivered_text
+            .or(rec.raw_text)
+            .or(rec.last_error)
+            .unwrap_or_else(|| match rec.status {
+                TakeStatus::Orphaned => "Audio saved — ready to try again".to_string(),
+                TakeStatus::PendingDecode => "Decoding…".to_string(),
+                TakeStatus::Recording => "Recording…".to_string(),
+                TakeStatus::Delivered => String::new(),
+                TakeStatus::Failed => "Take failed".to_string(),
+            });
+
+        Self {
+            take_id: rec.take_id,
+            created_unix_ms: rec.created_unix_ms,
+            status: rec.status,
+            display_text,
+            audio_available,
+            primary_action,
+        }
+    }
+}
+
+/// View-model for the `Past dictations` sheet.
+#[derive(Debug, Default, Clone)]
+pub struct PastDictationsModel {
+    rows: Vec<DictationRow>,
+}
+
+impl PastDictationsModel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn title(&self) -> &'static str {
+        SHEET_PAST_DICTATIONS
+    }
+
+    /// Loads all takes from `store`, ordered newest-first (`created_unix_ms` desc, `take_id` desc).
+    pub fn refresh(&mut self, store: &TakeStore) -> io::Result<()> {
+        let mut records = store.list_all()?;
+        records.sort_by(|a, b| {
+            b.created_unix_ms
+                .cmp(&a.created_unix_ms)
+                .then_with(|| b.take_id.cmp(&a.take_id))
+        });
+        self.rows = records.into_iter().map(DictationRow::from_record).collect();
+        Ok(())
+    }
+
+    pub fn rows(&self) -> &[DictationRow] {
+        &self.rows
+    }
+
+    /// Count of orphaned takes awaiting one-click `Try again`.
+    pub fn orphaned_count(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.status == TakeStatus::Orphaned && r.audio_available)
+            .count()
+    }
+}
+
+/// View-model for the `My words` dictionary manager sheet (ADR-003).
+///
+/// Enforces dictionary sovereignty: candidates always enter as `Staged` and never
+/// affect `LiveDictionary` until explicitly approved by the user. All mutations
+/// are transactional: a candidate `DictionaryStore` is validated/compiled and
+/// saved atomically to disk before committing in-memory or live state.
+pub struct MyWordsModel {
+    store_path: PathBuf,
+    store: DictionaryStore,
+    live: Arc<LiveDictionary>,
+}
+
+impl MyWordsModel {
+    /// Loads `store_path` if present (or initializes an empty store) and synchronizes `live`.
+    pub fn load_or_new(
+        store_path: impl AsRef<Path>,
+        live: Arc<LiveDictionary>,
+    ) -> io::Result<Self> {
+        let store_path = store_path.as_ref().to_path_buf();
+        let store = if store_path.exists() {
+            DictionaryStore::load_json(&store_path)?
+        } else {
+            DictionaryStore::new()
+        };
+        live.try_reload(&store)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        Ok(Self {
+            store_path,
+            store,
+            live,
+        })
+    }
+
+    pub fn title(&self) -> &'static str {
+        SHEET_MY_WORDS
+    }
+
+    pub fn active_entries(&self) -> Vec<&DictionaryEntry> {
+        self.store
+            .entries()
+            .iter()
+            .filter(|e| e.status == EntryStatus::Active)
+            .collect()
+    }
+
+    pub fn staged_entries(&self) -> Vec<&DictionaryEntry> {
+        self.store
+            .entries()
+            .iter()
+            .filter(|e| e.status == EntryStatus::Staged)
+            .collect()
+    }
+
+    /// Stages a new word candidate for user review. Trims whitespace and never mutates `LiveDictionary`.
+    pub fn stage_candidate(
+        &mut self,
+        spoken: impl Into<String>,
+        written: impl Into<String>,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> io::Result<String> {
+        let spoken_trimmed = spoken.into().trim().to_string();
+        let written_trimmed = written.into().trim().to_string();
+        if spoken_trimmed.is_empty() || written_trimmed.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "spoken and written forms must be non-empty",
+            ));
+        }
+
+        let mut staged_store = self.store.clone();
+        let id = staged_store.stage_candidate(
+            vec![spoken_trimmed],
+            written_trimmed,
+            EntrySource::Manual,
+        );
+        let mut next = DictionaryStore::new();
+        for mut entry in staged_store.entries().iter().cloned() {
+            if entry.id == id {
+                entry.case_sensitive = case_sensitive;
+                entry.whole_word = whole_word;
+            }
+            next.add_entry(entry);
+        }
+
+        next.save_atomic_json(&self.store_path)?;
+        self.store = next;
+        Ok(id)
+    }
+
+    /// Explicitly approves a `Staged` entry, validating compilation, persisting atomically,
+    /// and hot-reloading `LiveDictionary`. Rolls back cleanly on any error.
+    pub fn approve_staged(&mut self, id: &str) -> io::Result<()> {
+        let mut next = self.store.clone();
+        if !next.approve(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("staged entry not found: {id}"),
+            ));
+        }
+        self.commit_active_change(next)
+    }
+
+    /// Rejects and removes a `Staged` entry without modifying active rules.
+    pub fn reject_staged(&mut self, id: &str) -> io::Result<()> {
+        let mut next = self.store.clone();
+        if !next.reject(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("staged entry not found: {id}"),
+            ));
+        }
+        next.save_atomic_json(&self.store_path)?;
+        self.store = next;
+        Ok(())
+    }
+
+    /// Removes an entry by ID, validates compilation, persists atomically, and hot-reloads.
+    pub fn remove_entry(&mut self, id: &str) -> io::Result<()> {
+        let mut next = self.store.clone();
+        if !next.remove(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("dictionary entry not found: {id}"),
+            ));
+        }
+        self.commit_active_change(next)
+    }
+
+    /// Imports user-initiated `corrections.txt` lines as Active entries, validates compilation,
+    /// persists atomically, and hot-reloads `LiveDictionary`.
+    pub fn import_corrections_txt(&mut self, text: &str) -> io::Result<usize> {
+        let mut next = self.store.clone();
+        let count = next.import_corrections_txt(text, EntryStatus::Active);
+        self.commit_active_change(next)?;
+        Ok(count)
+    }
+
+    /// Exports active rules in `corrections.txt` format.
+    pub fn export_corrections_txt(&self) -> String {
+        self.store.export_corrections_txt()
+    }
+
+    /// Pre-compiles the dictionary before touching disk so build failures cannot diverge
+    /// disk state from in-memory or live state.
+    fn commit_active_change(&mut self, next: DictionaryStore) -> io::Result<()> {
+        CompiledDictionary::compile(next.entries())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        next.save_atomic_json(&self.store_path)?;
+        self.live
+            .try_reload(&next)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        self.store = next;
+        Ok(())
+    }
+}
+
+/// View-model for the `Settings` sheet (ADR-004 invariants).
+///
+/// Non-negotiable product invariants (`verbatim_first`, `attached_numbers_only`) are
+/// kept private with read-only getters so callers or config deserialization cannot
+/// silently disable verbatim-first mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsModel {
+    pub shortcut_key: String,
+    pub hands_free_chord: String,
+    /// Opt-in only; defaults to `false`.
+    #[serde(default)]
+    pub cleanup_opt_in: bool,
+    /// Verbatim first, always (non-negotiable ADR-004 invariant).
+    #[serde(skip, default = "default_true")]
+    verbatim_first: bool,
+    /// Attached numbers only (`"five dollars"` -> `"$5"`); prose numbers stay words.
+    #[serde(skip, default = "default_true")]
+    attached_numbers_only: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for SettingsModel {
+    fn default() -> Self {
+        Self {
+            shortcut_key: "Ctrl+Windows".to_string(),
+            hands_free_chord: "Ctrl+Windows+Space".to_string(),
+            cleanup_opt_in: false,
+            verbatim_first: true,
+            attached_numbers_only: true,
+        }
+    }
+}
+
+impl SettingsModel {
+    pub fn title(&self) -> &'static str {
+        SHEET_SETTINGS
+    }
+
+    pub fn shortcut_label(&self) -> &'static str {
+        LABEL_SHORTCUT_KEY
+    }
+
+    /// Standing invariant (ADR-004): dictation is always verbatim first.
+    pub fn verbatim_first(&self) -> bool {
+        self.verbatim_first
+    }
+
+    /// Standing invariant (ADR-004): attached numbers only; plain prose numbers stay words.
+    pub fn attached_numbers_only(&self) -> bool {
+        self.attached_numbers_only
+    }
+
+    pub fn set_cleanup_opt_in(&mut self, enabled: bool) {
+        self.cleanup_opt_in = enabled;
+    }
+
+    /// Returns whether optional cleanup should run for the active target app.
+    ///
+    /// Standing invariant (ADR-004): dictation into AI apps ALWAYS receives zero cleanup.
+    pub fn effective_cleanup(&self, target_is_ai_app: bool) -> bool {
+        if target_is_ai_app {
+            return false;
+        }
+        self.cleanup_opt_in
+    }
+}

@@ -8,6 +8,7 @@ description = "Unified single-binary Pellin dictation supervisor and isolated --
 [dependencies]
 pellin-common = { path = "../pellin-common" }
 pellin-core = { path = "../pellin-core" }
+pellin-ui = { path = "../pellin-ui" }
 
 [lints]
 workspace = true
