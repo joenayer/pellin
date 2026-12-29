@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Switch track: solid accent when on, line-strong when off, so on and off differ in more than position. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:alpha="0.38" android:color="?attr/wrenLine" android:state_enabled="false" />
+    <item android:color="?attr/wrenAccent" android:state_checked="true" />
+    <item android:color="?attr/wrenLineStrong" />
+</selector>

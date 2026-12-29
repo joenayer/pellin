@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One Settings search result row (Round 5): inflated per match by the
+     Settings home. Same row pattern as the doors (Wren.RowButton). -->
+<com.google.android.material.button.MaterialButton xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/search_result_row"
+    style="@style/Wren.RowButton"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:text=""
+    app:icon="@drawable/wi_chevron" />

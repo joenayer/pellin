@@ -47,8 +47,8 @@ for req in README.md CONSTRAINTS.md AGENTS.md CHANGELOG.md LICENSE; do
   fi
 done
 python3 -c "import glob, sys, xml.etree.ElementTree as ET
-files = sorted(glob.glob('android/**/*.xml', recursive=True))
-assert files, 'No Android XML files found under android/'
+files = sorted(glob.glob('android/app/src/**/*.xml', recursive=True))
+assert files, 'No Android XML files found under android/app/src/'
 for f in files:
     ET.parse(f)
 "

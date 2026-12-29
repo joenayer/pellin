@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="bubble_size_slider" type="id" />
+    <item name="bubble_appearance_solid" type="id" />
+    <item name="bubble_appearance_soft_tint" type="id" />
+    <item name="bubble_appearance_clear" type="id" />
+    <item name="bubble_appearance_auto_fade" type="id" />
+    <item name="bubble_appearance_preview" type="id" />
+    <item name="bubble_preview_state" type="id" />
+    <item name="bubble_disc_preview" type="id" />
+    <item name="bubble_preview_mode" type="id" />
+    <item name="bubble_disc_alpha_slider" type="id" />
+    <item name="bubble_swatch_grid" type="id" />
+    <item name="bubble_custom_colour" type="id" />
+    <item name="bubble_reset_defaults" type="id" />
+    <item name="btn_customize_bubble" type="id" />
+</resources>

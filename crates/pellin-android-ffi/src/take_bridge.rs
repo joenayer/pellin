@@ -8,11 +8,10 @@
 use std::io;
 use std::path::Path;
 
+pub use pellin_common::take_lifecycle::MIN_WAV_BYTES;
 use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
 use serde::Serialize;
 
-/// Minimum valid WAV byte length (44-byte RIFF/PCM header + at least 1 payload byte).
-pub const MIN_WAV_BYTES: usize = 45;
 /// Maximum WAV payload accepted by the Android bridge (64 MiB).
 pub const MAX_WAV_BYTES: usize = 64 * 1024 * 1024;
 

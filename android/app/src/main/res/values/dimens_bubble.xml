@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wren 2.2 floating bubble (design/2.2/bubble-options-3/HYBRID.md, H3 Compact Done). -->
+<resources>
+    <dimen name="bubble_disc_dp">56dp</dimen>
+    <dimen name="bubble_row_inset">8dp</dimen>
+    <dimen name="bubble_gap">8dp</dimen>
+    <dimen name="bubble_discard_target">48dp</dimen>
+    <dimen name="bubble_done_width">72dp</dimen>
+    <dimen name="bubble_action_height">48dp</dimen>
+    <dimen name="bubble_chip_width">208dp</dimen>
+    <dimen name="bubble_chip_height">48dp</dimen>
+    <dimen name="bubble_undo_width">64dp</dimen>
+</resources>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    GitHub flavor only: string overrides for the self-update channel.
+    These definitions replace the same-named strings in the main source
+    set when building the github flavor, so the Play build never ships
+    GitHub-specific update copy (play-requirements sweep item B5).
+-->
+<resources>
+    <!-- COPY-14: this build downloads updates itself, so the main-set Play line is replaced. -->
+    <string name="check_updates_help">Updates are downloaded from Pellin\'s release page and installed here.</string>
+</resources>

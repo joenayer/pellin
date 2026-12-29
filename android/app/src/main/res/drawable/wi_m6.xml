@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The M6 dictation glyph (logo-mic/final/m6-idle-ink.svg), in the wi_* style:
+     head ring cx54 cy33 r15.5 sw5, grille lines at y29 / y35.5 sw2.8 round caps,
+     stem rect x51.7 y49 w4.6 h22 rx2.3, base rect x42.5 y72 w23 h4.8 rx2.4.
+     Coordinates below are the SVG's, translated by its viewBox origin (25, 4)
+     into a 58 x 84 viewport. Tint comes from the caller, like every wi_* icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="35dp"
+    android:viewportWidth="58" android:viewportHeight="84">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M29,13.5 A15.5,15.5 0,1,1 29,44.5 A15.5,15.5 0,1,1 29,13.5 Z"
+        android:strokeWidth="5"
+        android:strokeColor="?attr/colorOnSurface" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M17.8,25 L40.2,25"
+        android:strokeWidth="2.8"
+        android:strokeColor="?attr/colorOnSurface"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M17.4,31.5 L40.6,31.5"
+        android:strokeWidth="2.8"
+        android:strokeColor="?attr/colorOnSurface"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="?attr/colorOnSurface"
+        android:pathData="M29,45 A2.3,2.3 0,0,1 31.3,47.3 L31.3,64.7 A2.3,2.3 0,0,1 29,67 A2.3,2.3 0,0,1 26.7,64.7 L26.7,47.3 A2.3,2.3 0,0,1 29,45 Z" />
+    <path
+        android:fillColor="?attr/colorOnSurface"
+        android:pathData="M19.9,68 L38.1,68 A2.4,2.4 0,0,1 40.5,70.4 A2.4,2.4 0,0,1 38.1,72.8 L19.9,72.8 A2.4,2.4 0,0,1 17.5,70.4 A2.4,2.4 0,0,1 19.9,68 Z" />
+</vector>

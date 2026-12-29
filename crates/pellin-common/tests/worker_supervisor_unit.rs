@@ -79,24 +79,34 @@ fn take_lifecycle_persists_audio_atomically_and_recovers_orphans_on_startup() {
     let rec = store.begin_recording("take-100").unwrap();
     assert_eq!(rec.status, TakeStatus::Recording);
 
-    let fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+    let fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt 0123456789abcdef0123456789abcdef-pcm";
     let pending = store.commit_audio("take-100", fake_wav).unwrap();
     assert_eq!(pending.status, TakeStatus::PendingDecode);
     assert_eq!(std::fs::read(&pending.wav_path).unwrap(), fake_wav);
 
-    // Also add an interrupted Recording take (no WAV), a PendingDecode with missing WAV,
-    // and a corrupt JSON file to verify startup reconciliation handles all cleanly.
+    // Also add an interrupted Recording take (no WAV), a Recording take with a surviving
+    // valid WAV (>= MIN_WAV_BYTES), a PendingDecode with missing WAV, a header-only 44-byte WAV,
+    // and a corrupt JSON file.
     store.begin_recording("take-mid-rec").unwrap();
+    let rec_with_wav = store.begin_recording("take-rec-with-wav").unwrap();
+    std::fs::write(&rec_with_wav.wav_path, fake_wav).unwrap();
     store.begin_recording("take-missing-wav").unwrap();
     let missing_wav_rec = store.commit_audio("take-missing-wav", fake_wav).unwrap();
     std::fs::remove_file(&missing_wav_rec.wav_path).unwrap();
+    store.begin_recording("take-truncated-wav").unwrap();
+    let _ = store
+        .commit_audio("take-truncated-wav", &[0u8; 44])
+        .unwrap();
     std::fs::write(dir.join("corrupt.json"), b"{not valid json").unwrap();
 
-    // Simulate supervisor restart.
+    // Simulate supervisor restart: both take-100 (PendingDecode) and take-rec-with-wav
+    // (Recording with valid surviving WAV) recover as Orphaned.
     let recovered = store.recover_orphans_on_startup().unwrap();
-    assert_eq!(recovered.len(), 1);
-    assert_eq!(recovered[0].take_id, "take-100");
-    assert_eq!(recovered[0].status, TakeStatus::Orphaned);
+    assert_eq!(recovered.len(), 2);
+    let recovered_ids: Vec<&str> = recovered.iter().map(|r| r.take_id.as_str()).collect();
+    assert!(recovered_ids.contains(&"take-100"));
+    assert!(recovered_ids.contains(&"take-rec-with-wav"));
+    assert!(recovered.iter().all(|r| r.status == TakeStatus::Orphaned));
 
     assert_eq!(
         store.load_record("take-mid-rec").unwrap().status,
@@ -106,12 +116,15 @@ fn take_lifecycle_persists_audio_atomically_and_recovers_orphans_on_startup() {
         store.load_record("take-missing-wav").unwrap().status,
         TakeStatus::Failed
     );
+    assert_eq!(
+        store.load_record("take-truncated-wav").unwrap().status,
+        TakeStatus::Failed
+    );
 
     let orphaned = store.list_orphaned().unwrap();
-    assert_eq!(orphaned.len(), 1);
-    assert_eq!(orphaned[0].take_id, "take-100");
+    assert_eq!(orphaned.len(), 2);
 
-    // Once retried and delivered, orphan list becomes empty.
+    // Once retried and delivered, take-100 leaves the orphan list.
     let delivered = store
         .mark_delivered(
             "take-100",
@@ -121,7 +134,9 @@ fn take_lifecycle_persists_audio_atomically_and_recovers_orphans_on_startup() {
         .unwrap();
     assert_eq!(delivered.status, TakeStatus::Delivered);
     assert_eq!(delivered.delivered_text.as_deref(), Some("check Shopify"));
-    assert!(store.list_orphaned().unwrap().is_empty());
+    let remaining = store.list_orphaned().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].take_id, "take-rec-with-wav");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

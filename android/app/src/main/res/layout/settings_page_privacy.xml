@@ -1,0 +1,48 @@
+<?xml version='1.0' encoding='utf-8'?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:id="@+id/settings_scroll" android:layout_width="match_parent" android:layout_height="match_parent" android:background="?attr/wrenPaper" android:fillViewport="true">
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingStart="20dp" android:paddingEnd="20dp" android:paddingBottom="32dp">
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginStart="-12dp" android:gravity="center_vertical" android:minHeight="64dp" android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton android:id="@+id/back" style="@style/Wren.IconButton" android:layout_width="48dp" android:layout_height="48dp" android:contentDescription="Back" app:icon="@drawable/wi_back" />
+
+            <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="4dp" android:layout_weight="1" android:accessibilityHeading="true" android:text="Privacy and data" android:textAppearance="@style/Wren.Title" />
+        </LinearLayout>
+
+        
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+
+            <com.google.android.material.switchmaterial.SwitchMaterial android:id="@+id/history_switch" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Keep my dictations" />
+
+            <com.google.android.material.button.MaterialButton android:id="@+id/history_info" style="@style/Wren.IconButton" android:layout_width="48dp" android:layout_height="48dp" android:contentDescription="About Keep my dictations" app:icon="@drawable/wi_info" />
+        </LinearLayout>
+
+        
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:gravity="center_vertical" android:orientation="horizontal">
+
+            <com.google.android.material.switchmaterial.SwitchMaterial android:id="@+id/history_keep_original_switch" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="@string/history_keep_original" />
+
+            <com.google.android.material.button.MaterialButton android:id="@+id/history_keep_original_info" style="@style/Wren.IconButton" android:layout_width="48dp" android:layout_height="48dp" android:contentDescription="About Keep the original words too" app:icon="@drawable/wi_info" />
+        </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton android:id="@+id/clear_history" style="@style/Wren.Button.Neutral" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="Delete all history" app:icon="@drawable/wi_trash" app:iconGravity="textStart" />
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="@string/history_retention_label" android:textAppearance="@style/Wren.Row" />
+
+        <com.google.android.material.button.MaterialButton android:id="@+id/history_retention" style="@style/Wren.RowButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="" />
+
+        
+        <TextView style="@style/Wren.GroupHeader" android:text="@string/backup_group" />
+
+        <com.google.android.material.button.MaterialButton android:id="@+id/export_settings" style="@style/Wren.Button.Secondary" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/export_settings" />
+
+        <com.google.android.material.button.MaterialButton android:id="@+id/import_settings" style="@style/Wren.Button.Secondary" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/import_settings" />
+
+        
+        <com.google.android.material.button.MaterialButton android:id="@+id/app_lock" style="@style/Wren.RowButton" android:text="App lock" app:icon="@drawable/wi_chevron" />
+
+        <TextView android:id="@+id/app_lock_value" style="@style/Wren.RowHelp" android:layout_marginTop="8dp" android:text="" />
+
+        </LinearLayout>
+</ScrollView>

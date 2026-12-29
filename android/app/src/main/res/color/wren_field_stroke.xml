@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Field outline: the focus ring colour when focused, line-strong at rest. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="?attr/wrenFocus" android:state_focused="true" />
+    <item android:alpha="0.38" android:color="?attr/wrenLineStrong" android:state_enabled="false" />
+    <item android:color="?attr/wrenLineStrong" />
+</selector>

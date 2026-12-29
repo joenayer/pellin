@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Speech model page (Round 4, W-E — Settings IA rebuild). This is the model
+  block that used to sit inside Settings' root scroll, moved whole: the
+  picker (rg_models), the per-model info line (tv_model_info), the dictation
+  language (language_pick — its choices depend on the selected model, so it
+  groups with the model, per proximity), and the download / import / status /
+  cancel / delete actions. Every view id is the id the block carried in
+  activity_settings.xml, so the moved code and any script that referenced
+  those ids keep working. Rows keep the Wren shapes: 56 dp radio targets,
+  a 48 dp info button, the one filled primary action (Download).
+-->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/model_settings_scroll"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/wrenPaper"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="32dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="-12dp"
+            android:gravity="center_vertical"
+            android:minHeight="64dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/back"
+                style="@style/Wren.IconButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:contentDescription="Back"
+                app:icon="@drawable/wi_back" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:text="@string/model_label"
+                android:textAppearance="@style/Wren.Title" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/model_info"
+                style="@style/Wren.IconButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:contentDescription="About Speech model"
+                app:icon="@drawable/wi_info" />
+        </LinearLayout>
+
+        <RadioGroup
+            android:id="@+id/rg_models"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="vertical" />
+
+        <TextView
+            android:id="@+id/tv_model_info"
+            style="@style/Wren.RowHelp"
+            android:layout_marginTop="8dp"
+            android:text="" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/language_label"
+            android:textAppearance="@style/Wren.Row" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/language_pick"
+            style="@style/Wren.RowButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="" />
+
+        <TextView
+            android:id="@+id/language_note"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textAppearance="@style/Wren.Meta" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/model_download"
+            style="@style/Wren.Button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/model_download"
+            app:icon="@drawable/wi_download"
+            app:iconGravity="textStart" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/import_model"
+            style="@style/Wren.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/import_model" />
+
+        <TextView
+            android:id="@+id/model_import_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:accessibilityLiveRegion="polite"
+            android:text=""
+            android:textAppearance="@style/Wren.Body" />
+
+        <com.google.android.material.progressindicator.LinearProgressIndicator
+            android:id="@+id/model_import_progress"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:contentDescription="Speech model download progress"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/model_cancel"
+            style="@style/Wren.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/model_cancel"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/model_delete"
+            style="@style/Wren.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/model_delete"
+            android:visibility="gone" />
+    </LinearLayout>
+</ScrollView>

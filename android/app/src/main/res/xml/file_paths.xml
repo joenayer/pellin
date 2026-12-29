@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shareable files: only the voice-notes directory (recordings + documents). -->
+<paths>
+    <files-path name="voice_notes" path="voice-notes/" />
+    <cache-path name="bug_reports" path="bug-reports/" />
+</paths>

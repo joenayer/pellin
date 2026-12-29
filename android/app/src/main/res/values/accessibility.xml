@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="typing_accessibility_description">When you turn on automatic typing, this app finds the focused text field and puts your dictation there after you tap the floating microphone. It checks only the focused field, skips password and protected fields, and never uploads field text or dictation. You can turn this off at any time in this app or in Android accessibility settings.</string>
+</resources>

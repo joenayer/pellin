@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="bubble_touch_target" type="id" />
+    <item name="bubble_mic" type="id" />
+    <item name="action_bubble_pause" type="id" />
+    <item name="action_bubble_resume" type="id" />
+    <item name="action_bubble_done" type="id" />
+    <item name="action_bubble_discard" type="id" />
+    <item name="action_bubble_move" type="id" />
+</resources>

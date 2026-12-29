@@ -98,7 +98,7 @@ fn past_dictations_surfaces_try_again_for_orphaned_and_paste_again_for_delivered
 
     let t1 = store.begin_recording("take-100").expect("begin t1");
     store
-        .commit_audio(&t1.take_id, b"RIFF-audio-1")
+        .commit_audio(&t1.take_id, &[b'R'; 64])
         .expect("commit t1");
     store
         .mark_delivered(
@@ -111,7 +111,7 @@ fn past_dictations_surfaces_try_again_for_orphaned_and_paste_again_for_delivered
     // Delivered take with empty text must NOT offer Paste again
     let t_empty = store.begin_recording("take-150").expect("begin t_empty");
     store
-        .commit_audio(&t_empty.take_id, b"RIFF-audio-empty")
+        .commit_audio(&t_empty.take_id, &[b'E'; 64])
         .expect("commit t_empty");
     store
         .mark_delivered(&t_empty.take_id, String::new(), String::new())
@@ -119,7 +119,7 @@ fn past_dictations_surfaces_try_again_for_orphaned_and_paste_again_for_delivered
 
     let t2 = store.begin_recording("take-200").expect("begin t2");
     store
-        .commit_audio(&t2.take_id, b"RIFF-audio-2")
+        .commit_audio(&t2.take_id, &[b'A'; 64])
         .expect("commit t2");
     // Simulate startup crash recovery marking t2 orphaned with intact audio
     let orphaned = store.recover_orphans_on_startup().expect("recover");
