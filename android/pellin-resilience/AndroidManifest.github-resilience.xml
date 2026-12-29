@@ -1,5 +1,0 @@
-<!-- ADR-005 github-flavor-only manifest overlay.
-     Kept out of the Play Store flavor to satisfy Google Play Doze/battery-exemption policy. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-</manifest>

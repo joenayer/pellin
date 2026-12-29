@@ -1,0 +1,613 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Wren home (design/2.0.1/DESIGN.md §6, §7, §9). Ink on paper plus the scheme accent (design/2.2/colour/COLOUR.md);
+  a listening disc is told by its level bars, ring and the word Listening, not by colour alone. Every 2.0 view id is kept: tests, the screenshot script and MainActivity read them.
+-->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/wrenPaper"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="24dp">
+
+        <!-- Top bar: the mark (accent), the name (ink), History and Settings. The bar itself stays paper. -->
+        <LinearLayout
+            android:id="@+id/main_band_nav"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:minHeight="64dp"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/wi_mark"
+                app:tint="?attr/wrenAccent" />
+
+            <TextView
+                android:id="@+id/main_band_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:text="@string/app_name"
+                android:textAppearance="@style/Wren.Title" />
+
+            <LinearLayout
+                android:layout_width="72dp"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btn_history"
+                    style="@style/Wren.IconButton"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/history"
+                    app:icon="@drawable/wi_history" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center"
+                    android:importantForAccessibility="no"
+                    android:maxLines="1"
+                    android:text="@string/history"
+                    android:textAppearance="@style/Wren.Meta" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="72dp"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btn_notes"
+                    style="@style/Wren.IconButton"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/voice_notes"
+                    app:icon="@drawable/wi_note" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center"
+                    android:importantForAccessibility="no"
+                    android:maxLines="1"
+                    android:text="@string/voice_notes"
+                    android:textAppearance="@style/Wren.Meta" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="72dp"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btn_settings"
+                    style="@style/Wren.IconButton"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/settings"
+                    app:icon="@drawable/wi_settings" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center"
+                    android:importantForAccessibility="no"
+                    android:maxLines="1"
+                    android:text="@string/settings"
+                    android:textAppearance="@style/Wren.Meta" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!--
+          The recorder. Status and timer sit above the controls; the controls never move:
+          Pause left, the record disc centre, Discard now right. Only the disc changes colour.
+        -->
+        <LinearLayout
+            android:id="@+id/recorder_band"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tv_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:gravity="center"
+                android:text="Ready to record"
+                android:textAppearance="@style/Wren.Display" />
+
+            <TextView
+                android:id="@+id/tv_timer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:drawablePadding="8dp"
+                android:gravity="center"
+                android:text="English · Offline"
+                android:textAppearance="@style/Wren.Num" />
+
+            <TextView
+                android:id="@+id/tv_audio_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:accessibilityLiveRegion="polite"
+                android:gravity="center"
+                android:textAppearance="@style/Wren.Meta"
+                android:visibility="gone" />
+
+            <!-- Input level while listening: the accent chunk on a sunk track. -->
+            <com.google.android.material.progressindicator.LinearProgressIndicator
+                android:id="@+id/record_level"
+                android:layout_width="160dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:contentDescription="Microphone sound level while listening"
+                android:max="100"
+                android:visibility="gone" />
+
+            <com.google.android.material.progressindicator.LinearProgressIndicator
+                android:id="@+id/processing_progress"
+                android:layout_width="160dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:contentDescription="Transcription in progress"
+                android:indeterminate="true"
+                android:visibility="gone" />
+
+
+            <LinearLayout
+                android:id="@+id/recorder_controls"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:baselineAligned="false"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="96dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_pause"
+                        style="@style/Wren.SideButton"
+                        android:layout_width="56dp"
+                        android:layout_height="56dp"
+                        android:contentDescription="Pause"
+                        android:visibility="invisible"
+                        app:icon="@drawable/wi_pause" />
+
+                    <TextView
+                        android:id="@+id/btn_pause_label"
+                        android:layout_width="match_parent"
+                        android:gravity="center"
+                        android:maxLines="1"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:importantForAccessibility="no"
+                        android:text="Pause"
+                        android:textAppearance="@style/Wren.Meta"
+                        android:visibility="invisible" />
+                </LinearLayout>
+
+                <!-- The record disc: 72 dp, disc-idle at rest, live only while the microphone is open. -->
+                <FrameLayout
+                    android:id="@+id/disc_wrap"
+                    android:layout_width="84dp"
+                    android:layout_height="84dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_marginEnd="6dp">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_talk"
+                        style="@style/Wren.Disc"
+                        android:layout_width="72dp"
+                        android:layout_height="72dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="Start recording" />
+
+                    <com.flowdictation.android.LiveDiscView
+                        android:id="@+id/live_disc"
+                        android:layout_width="84dp"
+                        android:layout_height="84dp"
+                        android:layout_gravity="center"
+                        android:clickable="false"
+                        android:focusable="false"
+                        android:importantForAccessibility="no"
+                        android:visibility="gone" />
+                </FrameLayout>
+
+
+                <LinearLayout
+                    android:layout_width="96dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_cancel"
+                        style="@style/Wren.SideButton"
+                        android:layout_width="56dp"
+                        android:layout_height="56dp"
+                        android:contentDescription="Discard now"
+                        android:visibility="invisible"
+                        app:icon="@drawable/wi_trash" />
+
+                    <TextView
+                        android:id="@+id/btn_cancel_label"
+                        android:layout_width="match_parent"
+                        android:gravity="center"
+                        android:maxLines="1"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:importantForAccessibility="no"
+                        android:text="Discard now"
+                        android:textAppearance="@style/Wren.Meta"
+                        android:visibility="invisible" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tv_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center"
+                android:text="Tap to start. Tap again to finish."
+                android:textAppearance="@style/Wren.Meta" />
+        </LinearLayout>
+
+        <!-- First-run: microphone permission. Ink, never red: no microphone is open yet. -->
+        <LinearLayout
+            android:id="@+id/setup_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:background="@drawable/wren_card"
+            android:orientation="vertical"
+            android:padding="20dp">
+
+            <ImageView
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/wi_m6"
+                app:tint="?attr/wrenInk" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:accessibilityHeading="true"
+                android:text="@string/setup_mic_title"
+                android:textAppearance="@style/Wren.Title" />
+
+            <TextView
+                android:id="@+id/setup_text"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/setup_mic_body"
+                android:textAppearance="@style/Wren.Body" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_permission"
+                style="@style/Wren.Button"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/allow_microphone" />
+        </LinearLayout>
+
+        <!-- First-run: the speech model. Nothing downloads until the button is tapped. -->
+        <LinearLayout
+            android:id="@+id/model_setup_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/wren_card"
+            android:orientation="vertical"
+            android:padding="20dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/wi_download"
+                app:tint="?attr/wrenInk" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:accessibilityHeading="true"
+                android:text="Speech model"
+                android:textAppearance="@style/Wren.Title" />
+
+            <TextView
+                android:id="@+id/model_setup_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/model_setup_body"
+                android:textAppearance="@style/Wren.Body" />
+
+            <TextView
+                android:id="@+id/model_setup_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:accessibilityLiveRegion="polite"
+                android:text=""
+                android:visibility="gone"
+                android:textAppearance="@style/Wren.Meta" />
+
+            <!-- A plain ProgressBar: setup switches between determinate and indeterminate while shown. -->
+            <ProgressBar
+                android:id="@+id/model_setup_progress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:layout_marginTop="10dp"
+                android:contentDescription="Speech model download progress"
+                android:indeterminateTint="?attr/wrenAccent"
+                android:max="100"
+                android:progressBackgroundTint="?attr/wrenLine"
+                android:progressTint="?attr/wrenAccent"
+                android:visibility="gone" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/model_setup_start"
+                style="@style/Wren.Button"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="Download" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/model_setup_cancel"
+                style="@style/Wren.Button.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Pause setup"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- Your words, in Literata. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="32dp"
+            android:gravity="bottom"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:text="Your text"
+                android:textAppearance="@style/Wren.Group" />
+
+            <TextView
+                android:id="@+id/transcript_word_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="0 words"
+                android:textAppearance="@style/Wren.Meta" />
+        </LinearLayout>
+
+        <!-- Live preview (Round 4, wC): display-only words decoded
+             mid-take, inside the Your text section but NOT the editor:
+             the editor is the delivery surface, and writing preview
+             words into it would mark it dirty and be saveable /
+             copyable before the finished text exists. Cleared the
+             moment recording stops; the finished text then lands in
+             the editor through the unchanged onResult path. -->
+        <TextView
+            android:id="@+id/live_preview_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:accessibilityLiveRegion="none"
+            android:ellipsize="end"
+            android:maxLines="3"
+            android:textAppearance="@style/Wren.Body"
+            android:visibility="gone" />
+
+
+        <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/transcript_field"
+            style="@style/Wren.TextInput.Words"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            app:hintEnabled="false">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/transcript_editor"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="top"
+                android:hint="Dictate, then edit your text"
+                android:importantForAutofill="no"
+                android:inputType="textMultiLine|textCapSentences"
+                android:maxLines="10"
+                android:minLines="4"
+                android:scrollbars="vertical"
+                android:textAppearance="@style/Wren.Words" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_copy"
+                android:maxLines="1"
+                style="@style/Wren.Button"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:text="Copy text"
+                app:icon="@drawable/wi_copy"
+                app:iconGravity="textStart" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_share"
+                android:maxLines="1"
+                style="@style/Wren.Button.Secondary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="Share text"
+                app:icon="@drawable/wi_share"
+                app:iconGravity="textStart" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_save"
+                android:maxLines="1"
+                style="@style/Wren.Button.Quiet"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:minWidth="0dp"
+                android:text="Save" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_export"
+                android:maxLines="1"
+                style="@style/Wren.Button.Quiet"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:minWidth="0dp"
+                android:text="Export" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_original"
+                android:maxLines="1"
+                style="@style/Wren.Button.Quiet"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:contentDescription="@string/show_original"
+                android:minWidth="0dp"
+                android:text="Show original" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/history_summary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="No saved dictations yet."
+            android:textAppearance="@style/Wren.Meta" />
+
+        <!-- In other apps: the floating bubble and typing at the cursor. -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="28dp"
+            android:background="?attr/wrenLine" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:accessibilityHeading="true"
+            android:text="In other apps"
+            android:textAppearance="@style/Wren.Group" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.switchmaterial.SwitchMaterial
+                android:id="@+id/bubble_switch"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/floating_microphone_title" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/bubble_pause_info"
+                style="@style/Wren.IconButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:contentDescription="About Floating microphone"
+                app:icon="@drawable/wi_info" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/automatic_typing_summary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:accessibilityLiveRegion="polite"
+            android:text="@string/automatic_typing_main_off"
+            android:textAppearance="@style/Wren.Meta" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_automatic_typing"
+            style="@style/Wren.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/automatic_typing_setup"
+            app:icon="@drawable/wi_cursor_text"
+            app:iconGravity="textStart" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_customize_bubble"
+            style="@style/Wren.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/bubble_customization_title" />
+    </LinearLayout>
+</ScrollView>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Notification small icon while listening: four level bars (alpha silhouette). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M3,9h2.6v6H3zM8.2,6h2.6v12H8.2zM13.4,4h2.6v16h-2.6zM18.6,7.5h2.6v9h-2.6z" />
+</vector>

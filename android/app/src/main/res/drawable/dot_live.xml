@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The tally light beside the timer. Shown only while the microphone is open. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <solid android:color="@color/wren_live" />
+    <size android:width="10dp" android:height="10dp" />
+</shape>

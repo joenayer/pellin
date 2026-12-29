@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Quiet (text) button and links: the accent as text, 4.5:1 on paper in every scheme. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:alpha="0.38" android:color="?attr/wrenAccentText" android:state_enabled="false" />
+    <item android:color="?attr/wrenAccentText" />
+</selector>

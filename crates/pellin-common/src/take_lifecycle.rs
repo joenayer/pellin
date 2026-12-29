@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// Minimum valid WAV byte length (44-byte RIFF/PCM header + at least 1 byte of audio payload).
+pub const MIN_WAV_BYTES: usize = 45;
+
 /// Lifecycle state of a single dictation take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -164,7 +167,8 @@ impl TakeStore {
     pub fn recover_orphans_on_startup(&self) -> io::Result<Vec<TakeRecord>> {
         let mut recovered = Vec::new();
         for rec in self.list_all()? {
-            let has_wav = fs::metadata(&rec.wav_path).is_ok_and(|m| m.is_file() && m.len() > 0);
+            let has_wav = fs::metadata(&rec.wav_path)
+                .is_ok_and(|m| m.is_file() && m.len() >= MIN_WAV_BYTES as u64);
             match rec.status {
                 TakeStatus::PendingDecode => {
                     if has_wav {

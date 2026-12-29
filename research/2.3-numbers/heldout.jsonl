@@ -1,0 +1,150 @@
+{"id":"h001","raw":"we sold twenty two packs yesterday","context":"small count","expected":"we sold 22 packs yesterday"}
+{"id":"h002","raw":"add three more labels to the order","context":"small count","expected":"add 3 more labels to the order"}
+{"id":"h003","raw":"I need six sheets for the sample","context":"small count","expected":"I need 6 sheets for the sample"}
+{"id":"h004","raw":"there are eleven designs in the folder","context":"count","expected":"there are 11 designs in the folder"}
+{"id":"h005","raw":"we packed thirty four boxes before lunch","context":"count","expected":"we packed 34 boxes before lunch"}
+{"id":"h006","raw":"please reserve one hundred and twenty envelopes","context":"count","expected":"please reserve 120 envelopes"}
+{"id":"h007","raw":"the first batch has nine hundred cards","context":"count","expected":"the first batch has 900 cards"}
+{"id":"h008","raw":"we printed two thousand five hundred inserts","context":"count","expected":"we printed 2,500 inserts"}
+{"id":"h009","raw":"the warehouse counted twelve thousand units","context":"count","expected":"the warehouse counted 12,000 units"}
+{"id":"h010","raw":"we need one million sleeves for the holiday run","context":"count","expected":"we need 1,000,000 sleeves for the holiday run"}
+{"id":"h011","raw":"the quote includes twenty dollars for postage","context":"money USD","expected":"the quote includes $20 for postage"}
+{"id":"h012","raw":"charge me five dollars and twenty five cents","context":"money USD","expected":"charge me $5.25"}
+{"id":"h013","raw":"the sample fee is one hundred dollars","context":"money USD","expected":"the sample fee is $100"}
+{"id":"h014","raw":"we spent two thousand dollars on freight","context":"money USD","expected":"we spent $2,000 on freight"}
+{"id":"h015","raw":"the retail price is twelve dollars and ninety nine cents","context":"money USD","expected":"the retail price is $12.99"}
+{"id":"h016","raw":"add forty five pounds to the invoice","context":"money GBP","expected":"add £45 to the invoice"}
+{"id":"h017","raw":"the setup costs three pounds and fifty pence","context":"money GBP","expected":"the setup costs £3.50"}
+{"id":"h018","raw":"we paid eighty euros for the rush fee","context":"money EUR","expected":"we paid €80 for the rush fee"}
+{"id":"h019","raw":"the deposit is seven euros and twenty cents","context":"money EUR","expected":"the deposit is €7.20"}
+{"id":"h020","raw":"the total came to one thousand two hundred dollars","context":"money USD","expected":"the total came to $1,200"}
+{"id":"h021","raw":"the conversion rate is twelve point five percent","context":"percent","expected":"the conversion rate is 12.5%"}
+{"id":"h022","raw":"returns were less than one percent","context":"percent","expected":"returns were less than 1%"}
+{"id":"h023","raw":"we got ninety nine point nine percent approval","context":"percent","expected":"we got 99.9% approval"}
+{"id":"h024","raw":"the fee goes up by zero point five percent","context":"percent","expected":"the fee goes up by 0.5%"}
+{"id":"h025","raw":"about twenty five percent of orders need review","context":"percent","expected":"about 25% of orders need review"}
+{"id":"h026","raw":"the discount is one hundred percent","context":"percent","expected":"the discount is 100%"}
+{"id":"h027","raw":"we used three point one four inches of ribbon","context":"decimal","expected":"we used 3.14 inches of ribbon"}
+{"id":"h028","raw":"the carton is zero point seven five inches deep","context":"decimal","expected":"the carton is 0.75 inches deep"}
+{"id":"h029","raw":"each card weighs two point four grams","context":"decimal","expected":"each card weighs 2.4 grams"}
+{"id":"h030","raw":"the margin is thirty two point eight","context":"decimal","expected":"the margin is 32.8"}
+{"id":"h031","raw":"the scale reads zero point zero six pounds","context":"decimal","expected":"the scale reads 0.06 pounds"}
+{"id":"h032","raw":"the print width is ten point zero centimeters","context":"decimal","expected":"the print width is 10.0 centimeters"}
+{"id":"h033","raw":"use five millimeters of bleed on every edge","context":"unit","expected":"use 5 millimeters of bleed on every edge"}
+{"id":"h034","raw":"the tube is eight inches long","context":"unit","expected":"the tube is 8 inches long"}
+{"id":"h035","raw":"please order twenty four feet of twine","context":"unit","expected":"please order 24 feet of twine"}
+{"id":"h036","raw":"the parcel weighs six kilograms","context":"unit","expected":"the parcel weighs 6 kilograms"}
+{"id":"h037","raw":"set the temperature to seventy two degrees","context":"unit","expected":"set the temperature to 72 degrees"}
+{"id":"h038","raw":"the label is four by six inches","context":"dimensions","expected":"the label is 4 by 6 inches"}
+{"id":"h039","raw":"cut two and a half yards of ribbon","context":"unit fraction","expected":"cut 2.5 yards of ribbon"}
+{"id":"h040","raw":"the bundle is one point two meters wide","context":"unit decimal","expected":"the bundle is 1.2 meters wide"}
+{"id":"h041","raw":"ship it on March third twenty twenty seven","context":"date","expected":"ship it on March 3, 2027"}
+{"id":"h042","raw":"our launch is April fifteenth","context":"date","expected":"our launch is April 15"}
+{"id":"h043","raw":"the return window ends on June thirtieth twenty twenty six","context":"date","expected":"the return window ends on June 30, 2026"}
+{"id":"h044","raw":"schedule the call for January ninth twenty twenty eight","context":"date","expected":"schedule the call for January 9, 2028"}
+{"id":"h045","raw":"the shipment arrived on October twenty first","context":"date","expected":"the shipment arrived on October 21"}
+{"id":"h046","raw":"the order date was February second twenty twenty five","context":"date","expected":"the order date was February 2, 2025"}
+{"id":"h047","raw":"send the proof by August fifth","context":"date","expected":"send the proof by August 5"}
+{"id":"h048","raw":"the meeting is on December twenty fourth twenty twenty six","context":"date","expected":"the meeting is on December 24, 2026"}
+{"id":"h049","raw":"I started this business in nineteen ninety six","context":"year, preserve spoken year","expected":"I started this business in 1996"}
+{"id":"h050","raw":"the first edition came out in two thousand and one","context":"year","expected":"the first edition came out in 2001"}
+{"id":"h051","raw":"we moved the launch to twenty twenty nine","context":"year","expected":"we moved the launch to 2029"}
+{"id":"h052","raw":"the archive starts in nineteen eighty four","context":"year","expected":"the archive starts in 1984"}
+{"id":"h053","raw":"our sales doubled in twenty twenty four","context":"year","expected":"our sales doubled in 2024"}
+{"id":"h054","raw":"the product debuted in nineteen ninety six","context":"year, wrong-year detector","expected":"the product debuted in 1996"}
+{"id":"h055","raw":"we opened the shop in two thousand ten","context":"year","expected":"we opened the shop in 2010"}
+{"id":"h056","raw":"the catalog was revised in twenty twenty three","context":"year","expected":"the catalog was revised in 2023"}
+{"id":"h057","raw":"please call me at nine fifteen am","context":"time","expected":"please call me at 9:15 AM"}
+{"id":"h058","raw":"the truck leaves at six thirty pm","context":"time","expected":"the truck leaves at 6:30 PM"}
+{"id":"h059","raw":"we open at eight am sharp","context":"time","expected":"we open at 8 AM sharp"}
+{"id":"h060","raw":"the deadline is eleven forty five pm","context":"time","expected":"the deadline is 11:45 PM"}
+{"id":"h061","raw":"set the demo for twelve thirty in the afternoon","context":"time","expected":"set the demo for 12:30 PM"}
+{"id":"h062","raw":"the courier came at seven oh five in the morning","context":"time","expected":"the courier came at 7:05 AM"}
+{"id":"h063","raw":"our shift starts at five fifteen","context":"time","expected":"our shift starts at 5:15"}
+{"id":"h064","raw":"we can meet at ten o'clock am","context":"time","expected":"we can meet at 10 AM"}
+{"id":"h065","raw":"keep the budget between thirty and forty dollars","context":"range money","expected":"keep the budget between $30 and $40"}
+{"id":"h066","raw":"the run should take twenty to thirty minutes","context":"range","expected":"the run should take 20 to 30 minutes"}
+{"id":"h067","raw":"the temperature may reach minus five to ten degrees","context":"range","expected":"the temperature may reach -5 to 10 degrees"}
+{"id":"h068","raw":"we need between one hundred and one hundred fifty cartons","context":"range count","expected":"we need between 100 and 150 cartons"}
+{"id":"h069","raw":"the size options are six through twelve inches","context":"range","expected":"the size options are 6 through 12 inches"}
+{"id":"h070","raw":"the price runs from eight pounds to twelve pounds","context":"range money GBP","expected":"the price runs from £8 to £12"}
+{"id":"h071","raw":"expect two hundred to three hundred visitors","context":"range count","expected":"expect 200 to 300 visitors"}
+{"id":"h072","raw":"the range is point two to point eight millimeters","context":"range decimal","expected":"the range is 0.2 to 0.8 millimeters"}
+{"id":"h073","raw":"we shipped twenty three thousand four hundred and fifty units","context":"large count","expected":"we shipped 23,450 units"}
+{"id":"h074","raw":"the invoice is one hundred twenty five thousand dollars","context":"money USD","expected":"the invoice is $125,000"}
+{"id":"h075","raw":"the campaign reached two million three hundred thousand people","context":"large count","expected":"the campaign reached 2,300,000 people"}
+{"id":"h076","raw":"we need one billion views to hit the goal","context":"large count","expected":"we need 1,000,000,000 views to hit the goal"}
+{"id":"h077","raw":"the account has three hundred and six thousand subscribers","context":"large count","expected":"the account has 306,000 subscribers"}
+{"id":"h078","raw":"shipping cost nine thousand eight hundred pounds","context":"money GBP","expected":"shipping cost £9,800"}
+{"id":"h079","raw":"the project budget is four million euros","context":"money EUR","expected":"the project budget is €4,000,000"}
+{"id":"h080","raw":"the box holds one hundred twenty eight cards","context":"count","expected":"the box holds 128 cards"}
+{"id":"h081","raw":"this is our second proof","context":"ordinal","expected":"this is our 2nd proof"}
+{"id":"h082","raw":"the third shipment leaves Friday","context":"ordinal","expected":"the 3rd shipment leaves Friday"}
+{"id":"h083","raw":"please use the twenty first page","context":"ordinal","expected":"please use the 21st page"}
+{"id":"h084","raw":"we are in the fourth week of production","context":"ordinal","expected":"we are in the 4th week of production"}
+{"id":"h085","raw":"the hundredth order gets a gift","context":"ordinal","expected":"the 100th order gets a gift"}
+{"id":"h086","raw":"she finished in twenty second place","context":"ordinal","expected":"she finished in 22nd place"}
+{"id":"h087","raw":"the fifth item is missing","context":"ordinal","expected":"the 5th item is missing"}
+{"id":"h088","raw":"this was our first wholesale order","context":"ordinal","expected":"this was our 1st wholesale order"}
+{"id":"h089","raw":"keep the word one in the product name","context":"protected word","expected":"keep the word one in the product name"}
+{"id":"h090","raw":"the brand name is Two Birds Studio","context":"protected name","expected":"the brand name is Two Birds Studio"}
+{"id":"h091","raw":"spell out the word five on the cover","context":"keep instruction","expected":"spell out the word five on the cover"}
+{"id":"h092","raw":"the code name is Four Seasons","context":"protected name","expected":"the code name is Four Seasons"}
+{"id":"h093","raw":"write number two as a word here","context":"keep instruction","expected":"write number two as a word here"}
+{"id":"h094","raw":"our collection is called Seven Days of Spring","context":"protected title","expected":"our collection is called Seven Days of Spring"}
+{"id":"h095","raw":"I said only the word hundred, not a quantity","context":"meaning word","expected":"I said only the word hundred, not a quantity"}
+{"id":"h096","raw":"the label says One Size Fits All","context":"protected text","expected":"the label says One Size Fits All"}
+{"id":"h097","raw":"the first design is called One More Wish","context":"protected title","expected":"the first design is called One More Wish"}
+{"id":"h098","raw":"please leave the word zero written out","context":"keep instruction","expected":"please leave the word zero written out"}
+{"id":"h099","raw":"we have two cats in the office","context":"small count","expected":"we have 2 cats in the office"}
+{"id":"h100","raw":"I bought three coffees before the meeting","context":"small count","expected":"I bought 3 coffees before the meeting"}
+{"id":"h101","raw":"she made four calls this morning","context":"small count","expected":"she made 4 calls this morning"}
+{"id":"h102","raw":"there are five people on the review","context":"small count","expected":"there are 5 people on the review"}
+{"id":"h103","raw":"the designer picked seven colors","context":"small count","expected":"the designer picked 7 colors"}
+{"id":"h104","raw":"we received eight samples today","context":"small count","expected":"we received 8 samples today"}
+{"id":"h105","raw":"nine vendors replied to the email","context":"small count","expected":"9 vendors replied to the email"}
+{"id":"h106","raw":"eleven orders are waiting for labels","context":"sentence initial count","expected":"11 orders are waiting for labels"}
+{"id":"h107","raw":"twenty five percent of returns came from one listing","context":"sentence initial percent","expected":"25% of returns came from one listing"}
+{"id":"h108","raw":"one hundred dollars is still unpaid","context":"sentence initial money","expected":"$100 is still unpaid"}
+{"id":"h109","raw":"first we check the artwork, then we print","context":"ordinal used as discourse word","expected":"first we check the artwork, then we print"}
+{"id":"h110","raw":"second, please confirm the paper stock","context":"ordinal used as discourse word","expected":"second, please confirm the paper stock"}
+{"id":"h111","raw":"I need a couple of days to review","context":"approximate quantity","expected":"I need a couple of days to review"}
+{"id":"h112","raw":"we have a dozen new templates","context":"idiom count","expected":"we have 12 new templates"}
+{"id":"h113","raw":"the print is twice as wide as the sample","context":"multiplier","expected":"the print is twice as wide as the sample"}
+{"id":"h114","raw":"I have a few edits for the designer","context":"vague quantity","expected":"I have a few edits for the designer"}
+{"id":"h115","raw":"we sold dozens of holiday cards","context":"vague quantity","expected":"we sold dozens of holiday cards"}
+{"id":"h116","raw":"the lead time is several weeks","context":"vague quantity","expected":"the lead time is several weeks"}
+{"id":"h117","raw":"use a pair of scissors to trim the edge","context":"idiom","expected":"use a pair of scissors to trim the edge"}
+{"id":"h118","raw":"the cover has a one of a kind finish","context":"idiom/protected phrase","expected":"the cover has a one of a kind finish"}
+{"id":"h119","raw":"I need one more chance to review","context":"concrete count","expected":"I need 1 more chance to review"}
+{"id":"h120","raw":"we have to do two things before launch","context":"count","expected":"we have to do 2 things before launch"}
+{"id":"h121","raw":"please take a look at the second line","context":"ordinal","expected":"please take a look at the 2nd line"}
+{"id":"h122","raw":"the one thing I would change is the logo","context":"meaning word tripwire","expected":"the one thing I would change is the logo"}
+{"id":"h123","raw":"our two year anniversary is in May","context":"duration modifier","expected":"our 2-year anniversary is in May"}
+{"id":"h124","raw":"the sample box costs ten dollars each","context":"money USD","expected":"the sample box costs $10 each"}
+{"id":"h125","raw":"the customs fee is thirty euros and ten cents","context":"money EUR","expected":"the customs fee is €30.10"}
+{"id":"h126","raw":"the invoice has a balance of zero dollars","context":"money USD","expected":"the invoice has a balance of $0"}
+{"id":"h127","raw":"we paid one hundred and five pounds","context":"money GBP","expected":"we paid £105"}
+{"id":"h128","raw":"the estimate is six hundred euros","context":"money EUR","expected":"the estimate is €600"}
+{"id":"h129","raw":"reduce the price by two dollars and five cents","context":"money USD","expected":"reduce the price by $2.05"}
+{"id":"h130","raw":"the fee is four pounds and nine pence","context":"money GBP","expected":"the fee is £4.09"}
+{"id":"h131","raw":"we spent five euros and zero cents per unit","context":"money EUR","expected":"we spent €5.00 per unit"}
+{"id":"h132","raw":"the printer can run at ninety pages per minute","context":"unit/rate","expected":"the printer can run at 90 pages per minute"}
+{"id":"h133","raw":"use three quarters of an inch for the margin","context":"fraction/unit","expected":"use 3/4 of an inch for the margin"}
+{"id":"h134","raw":"we are short by one half a case","context":"fraction/count","expected":"we are short by 1/2 a case"}
+{"id":"h135","raw":"mix one and a half liters of ink","context":"fraction/unit","expected":"mix 1.5 liters of ink"}
+{"id":"h136","raw":"the roll is six feet and three inches long","context":"compound measure","expected":"the roll is 6 feet and 3 inches long"}
+{"id":"h137","raw":"the batch contains forty eight thousand six hundred pieces","context":"large count","expected":"the batch contains 48,600 pieces"}
+{"id":"h138","raw":"we printed nine million invitations last year","context":"large count","expected":"we printed 9,000,000 invitations last year"}
+{"id":"h139","raw":"please send the file by the twenty eighth","context":"ordinal/date","expected":"please send the file by the 28th"}
+{"id":"h140","raw":"the fifth of November is our inventory date","context":"date","expected":"the 5th of November is our inventory date"}
+{"id":"h141","raw":"call at quarter past four in the afternoon","context":"time alias","expected":"call at 4:15 PM"}
+{"id":"h142","raw":"we leave at half past six in the evening","context":"time alias","expected":"we leave at 6:30 PM"}
+{"id":"h143","raw":"the shop closes at a quarter to nine pm","context":"time alias","expected":"the shop closes at 8:45 PM"}
+{"id":"h144","raw":"our target is one point zero five million dollars","context":"money decimal large","expected":"our target is $1.05 million"}
+{"id":"h145","raw":"the revised dimensions are twelve by eighteen centimeters","context":"dimensions/unit","expected":"the revised dimensions are 12 by 18 centimeters"}
+{"id":"h146","raw":"it should be ready in three to five business days","context":"range","expected":"it should be ready in 3 to 5 business days"}
+{"id":"h147","raw":"please keep eight hundred and six aside","context":"count","expected":"please keep 806 aside"}
+{"id":"h148","raw":"the reply rate was zero point zero eight percent","context":"percent","expected":"the reply rate was 0.08%"}
+{"id":"h149","raw":"we offer a ten percent discount on orders over fifty dollars","context":"percent and money","expected":"we offer a 10% discount on orders over $50"}
+{"id":"h150","raw":"the fifth order was placed at two oh five pm on September seventh twenty twenty six","context":"ordinal, time, date","expected":"the 5th order was placed at 2:05 PM on September 7, 2026"}

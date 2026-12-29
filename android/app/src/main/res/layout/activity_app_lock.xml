@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  App lock settings page. One switch, one timeout choice row, the PIN
+  rows, and the recovery wording in full — the person should meet the
+  "no reset exists" fact here, while they can still act on it, not at
+  the gate when it is too late.
+-->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/wrenPaper"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="32dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="-12dp"
+            android:gravity="center_vertical"
+            android:minHeight="64dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/app_lock_back"
+                style="@style/Wren.IconButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:contentDescription="Back"
+                app:icon="@drawable/wi_back" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:text="App lock"
+                android:textAppearance="@style/Wren.Title" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Lock Pellin's screens — history, voice notes and settings — behind your fingerprint, face, screen lock or an app PIN. Bubble dictation is never locked."
+            android:textAppearance="@style/Wren.Body" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.switchmaterial.SwitchMaterial
+                android:id="@+id/app_lock_switch"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:minHeight="48dp"
+                android:text="Lock the app" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/app_lock_status"
+            style="@style/Wren.RowHelp"
+            android:layout_marginTop="8dp"
+            android:text="" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="Lock after"
+            android:textAppearance="@style/Wren.Row" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/app_lock_timeout"
+            style="@style/Wren.RowButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:minHeight="48dp"
+            android:text="" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="App PIN"
+            android:textAppearance="@style/Wren.Row" />
+
+        <TextView
+            android:id="@+id/app_lock_pin_status"
+            style="@style/Wren.RowHelp"
+            android:layout_marginTop="4dp"
+            android:text="" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/app_lock_pin_set"
+            style="@style/Wren.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minHeight="48dp"
+            android:text="Set an app PIN" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/app_lock_pin_remove"
+            style="@style/Wren.Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:minHeight="48dp"
+            android:text="Remove app PIN"
+            android:visibility="gone" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="If you forget your PIN and system unlock is unavailable, the only way back in is clearing the app's data or reinstalling, which erases your on-phone history and settings. Nothing is sent anywhere, so nobody can reset it for you."
+            android:textAppearance="@style/Wren.Body" />
+    </LinearLayout>
+</ScrollView>

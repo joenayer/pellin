@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Label and icon on the primary button. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:alpha="0.9" android:color="?attr/wrenOnAccent" android:state_enabled="false" />
+    <item android:color="?attr/wrenOnAccent" />
+</selector>

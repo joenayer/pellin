@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Microphone capture for dictation. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- R15 (Stream E, E7): predefined-effect vibration for dictation feedback haptics. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Foreground dictation service: microphone type only while recording,
+         specialUse while idle with the bubble (API 34+). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Floating bubble overlay over other apps. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Persistent service notification on API 33+. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- ADR-005: auto-start idle specialUse floating capsule on boot/unlock/update. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Internet is used only for explicit supported speech-model downloads. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- REQUEST_INSTALL_PACKAGES and the update-install components are declared
+         only in the github flavor's manifest (src/github/AndroidManifest.xml):
+         the Play flavor must not hold the install permission or ship an updater. -->
+
+    <!-- App styles (Settings > Dictation) names the apps you dictate into. Android 11+ hides
+         other packages unless they are declared: launcher apps by intent, the known-defaults
+         table by package. No QUERY_ALL_PACKAGES. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+        <package android:name="org.thoughtcrime.securesms" />
+        <package android:name="com.google.android.apps.messaging" />
+        <package android:name="com.samsung.android.messaging" />
+        <package android:name="org.telegram.messenger" />
+        <package android:name="com.Slack" />
+        <package android:name="com.microsoft.teams" />
+        <package android:name="com.google.android.gm" />
+        <package android:name="com.microsoft.office.outlook" />
+        <package android:name="com.openai.chatgpt" />
+        <package android:name="com.anthropic.claude" />
+        <package android:name="com.google.android.apps.bard" />
+        <package android:name="com.google.android.keep" />
+        <package android:name="com.google.android.apps.docs.editors.docs" />
+        <package android:name="com.termux" />
+        <package android:name="com.foxdebug.acode" />
+        <package android:name="com.foxdebug.acodefree" />
+        <package android:name="com.aide.ui" />
+    </queries>
+
+    <application
+        android:name=".FlowApplication"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@style/Theme.Flow"
+        android:usesCleartextTraffic="false"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/backup_rules"
+        android:fullBackupContent="@xml/backup_rules_legacy">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.flowdictation.android.action.NEW_VOICE_NOTE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
+        <activity
+            android:name=".SettingsActivity"
+            android:label="Settings"
+            android:exported="false" />
+        <activity android:name=".ModelSettingsActivity" android:label="Speech model" android:exported="false" />
+        <!-- Round 5: the Settings pages — one subject each, opened from
+             the Settings home's doors. -->
+        <activity android:name=".SettingsDictationActivity" android:label="Dictation" android:exported="false" />
+        <activity android:name=".SettingsTypingActivity" android:label="Automatic typing" android:exported="false" />
+        <activity android:name=".SettingsSoundActivity" android:label="Sound and touch" android:exported="false" />
+        <activity android:name=".SettingsAppearanceActivity" android:label="Appearance" android:exported="false" />
+        <activity android:name=".SettingsPrivacyActivity" android:label="Privacy and data" android:exported="false" />
+        <activity android:name=".SettingsAboutActivity" android:label="About" android:exported="false" />
+        <activity android:name=".SettingsAdvancedActivity" android:label="Advanced" android:exported="false" />
+        <!-- Round 5: the app lock's settings page and its gate (the gate
+             is what a locked app shows; it must never export). -->
+        <activity android:name=".AppLockActivity" android:label="App lock" android:exported="false" />
+        <activity android:name=".AppLockGateActivity" android:label="Pellin is locked" android:exported="false" />
+        <!-- BubbleCustomizationActivity is built by the bubble lane (Round 4);
+             Settings' Floating microphone row opens it by class name (W-E).
+             Declared here so the row resolves as soon as that class lands. -->
+        <activity android:name=".BubbleCustomizationActivity" android:label="Customize floating microphone" android:exported="false" />
+        <activity android:name=".BubbleControlsActivity" android:label="Floating microphone" android:exported="false" />
+                <activity android:name=".BubbleExclusionsActivity" android:exported="false" />
+        <activity android:name=".AppStylesActivity" android:exported="false" />
+        <activity android:name=".AppStyleActivity" android:exported="false" />
+        <activity android:name=".HistoryActivity" android:label="History" android:exported="false" />
+        <activity android:name=".InsightsActivity" android:label="Insights" android:exported="false" />
+        <activity android:name=".VoiceNotesActivity" android:label="Voice notes" android:exported="false" />
+        <activity android:name=".NoteRecorderActivity" android:exported="false" />
+        <activity android:name=".VoiceNoteDetailActivity" android:exported="false" />
+        <activity android:name=".VocabularyActivity" android:label="Vocabulary" android:exported="false" />
+        <activity android:name=".SnippetsActivity" android:label="Snippets" android:exported="false" />
+        <activity android:name=".WisprDictionaryImportActivity" android:exported="false" />
+        <!-- UpdateInstall* components are declared only in the github flavor's
+             manifest (src/github/AndroidManifest.xml). -->
+
+        <service
+            android:name=".TypingAccessibilityService"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/typing_accessibility_service" />
+        </service>
+
+        <service
+            android:name=".DictationService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Idle host for the overlay dictation bubble; the microphone type is used only while recording." />
+        </service>
+
+        <!-- ADR-005: exported="false" still receives protected UID-1000 system broadcasts on
+             Android 12-16 while blocking spoofing. directBootAware="true" observes early boot
+             and defers credential-encrypted Prefs reads until UserManager.isUserUnlocked. -->
+        <receiver
+            android:name=".PellinBootReceiver"
+            android:directBootAware="true"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Long voice-note capture: microphone type only while a note records. -->
+        <service
+            android:name=".NoteRecordingService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- Sharing a note's audio files, scoped to the notes directory. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

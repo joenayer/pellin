@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GitHub (direct) distribution flavor only. The Play flavor must not hold
+     the APK install permission, direct battery exemption request permission,
+     or declare the update-install components. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- User-approved in-app APK updates through Android's package installer. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- ADR-005: direct battery-exemption prompt for GitHub flavor only (Play flavor uses
+         ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS without this permission). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <application>
+        <activity
+            android:name=".UpdateInstallActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".UpdateInstallConfirmationActivity"
+            android:exported="false" />
+
+        <receiver
+            android:name=".UpdateInstallResultReceiver"
+            android:exported="false" />
+    </application>
+</manifest>

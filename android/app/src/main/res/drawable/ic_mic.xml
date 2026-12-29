@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The bubble's glyph is the Wren mark (white on the disc). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M8,12a4.5,4.5 0,1 1,0,9a4.5,4.5 0,1 1,0,-9z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M16.75,4h0a1.25,1.25 0,0 1,1.25,1.25v13.5a1.25,1.25 0,0 1,-1.25,1.25h0a1.25,1.25 0,0 1,-1.25,-1.25V5.25a1.25,1.25 0,0 1,1.25,-1.25zM14.1,3h5.3a1.1,1.1 0,0 1,0,2.2h-5.3a1.1,1.1 0,0 1,0,-2.2zM14.1,18.8h5.3a1.1,1.1 0,0 1,0,2.2h-5.3a1.1,1.1 0,0 1,0,-2.2z" />
+</vector>

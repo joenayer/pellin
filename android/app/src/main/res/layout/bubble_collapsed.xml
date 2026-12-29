@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Root of the floating bubble overlay. BubbleManager builds the disc, the unfolded
+  action row, the working pill and the outcome chip inside this frame so it can
+  mirror the row at the left edge and keep the disc anchored while modes change.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/bubble_root"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:clipChildren="false"
+    android:clipToPadding="false" />

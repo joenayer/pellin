@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- In-app and notification art for the Pellin icon: ink tile, white mark.
+     The mark group is rotated 180 degrees about its centre: the P-form is
+     the icon everywhere (Joel's decision, Oct 20, 2026), as in the launcher. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#FF141619" android:pathData="M11,0L37,0Q48,0 48,11L48,37Q48,48 37,48L11,48Q0,48 0,37L0,11Q0,0 11,0z" />
+    <group android:translateX="12" android:translateY="12">
+        <group android:pivotX="12" android:pivotY="12" android:rotation="180">
+            <path android:fillColor="#FFFFFFFF" android:pathData="M8,12a4.5,4.5 0,1 1,0,9a4.5,4.5 0,1 1,0,-9z" />
+            <path android:fillColor="#FFFFFFFF" android:pathData="M16.75,4h0a1.25,1.25 0,0 1,1.25,1.25v13.5a1.25,1.25 0,0 1,-1.25,1.25h0a1.25,1.25 0,0 1,-1.25,-1.25V5.25a1.25,1.25 0,0 1,1.25,-1.25zM14.1,3h5.3a1.1,1.1 0,0 1,0,2.2h-5.3a1.1,1.1 0,0 1,0,-2.2zM14.1,18.8h5.3a1.1,1.1 0,0 1,0,2.2h-5.3a1.1,1.1 0,0 1,0,-2.2z" />
+        </group>
+    </group>
+</vector>

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A8: launcher long-press shortcuts for the two jobs the app exists
+  for. Both intents land on MainActivity (exported); the voice-note
+  action is re-routed there to the recorder, so no other activity has
+  to become exported to serve a shortcut.
+-->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_voice_note"
+        android:enabled="true"
+        android:icon="@drawable/wi_note"
+        android:shortcutShortLabel="@string/shortcut_note_short"
+        android:shortcutLongLabel="@string/shortcut_note_long">
+        <intent
+            android:action="com.flowdictation.android.action.NEW_VOICE_NOTE"
+            android:targetClass="com.flowdictation.android.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="dictate"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_dictate_short"
+        android:shortcutLongLabel="@string/shortcut_dictate_long">
+        <intent
+            android:action="android.intent.action.MAIN"
+            android:targetClass="com.flowdictation.android.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>

@@ -1,0 +1,45 @@
+{
+  "description": "Identical whole-engine warm workloads for CPython and desktop JVM, context notes, verified multiline prose, default settings, no model candidate. Exactly 40 or 120 whitespace-separated words.",
+  "workloads": [
+    {
+      "words": 40,
+      "kind": "0",
+      "raw": "Please review the draft with Maria and send the samples to the office before lunch. We have new designs ready for the customer and can discuss delivery after the meeting. Please review the draft with Maria and send the samples."
+    },
+    {
+      "words": 40,
+      "kind": "1",
+      "raw": "We packed forty seven cards and twelve envelopes for the shop. The invoice totals thirty two dollars and five cents. Please reserve two hundred labels and a dozen ribbons for tomorrow. We packed forty seven cards and twelve envelopes for."
+    },
+    {
+      "words": 40,
+      "kind": "2",
+      "raw": "Please keep Wrennote and iPhone unchanged in this review. The note says \"three small boxes\" beside https://example.com/samples and joel@example.com. Share the next draft with Maria before delivery tomorrow. Please keep Wrennote and iPhone unchanged in this review. The note says."
+    },
+    {
+      "words": 40,
+      "kind": "3",
+      "raw": "Tasks: bullet point, review the delivery schedule for tomorrow; next item, call the supplier after lunch; next point, send the revised invoice to the customer; new bullet, pack the samples for the shop. Tasks: bullet point, review the delivery schedule."
+    },
+    {
+      "words": 120,
+      "kind": "0",
+      "raw": "Please review the draft with Maria and send the samples to the office before lunch. We have new designs ready for the customer and can discuss delivery after the meeting. Please review the draft with Maria and send the samples to the office before lunch. We have new designs ready for the customer and can discuss delivery after the meeting. Please review the draft with Maria and send the samples to the office before lunch. We have new designs ready for the customer and can discuss delivery after the meeting. Please review the draft with Maria and send the samples to the office before lunch. We have new designs ready for the customer and can discuss delivery after the meeting.."
+    },
+    {
+      "words": 120,
+      "kind": "1",
+      "raw": "We packed forty seven cards and twelve envelopes for the shop. The invoice totals thirty two dollars and five cents. Please reserve two hundred labels and a dozen ribbons for tomorrow. We packed forty seven cards and twelve envelopes for the shop. The invoice totals thirty two dollars and five cents. Please reserve two hundred labels and a dozen ribbons for tomorrow. We packed forty seven cards and twelve envelopes for the shop. The invoice totals thirty two dollars and five cents. Please reserve two hundred labels and a dozen ribbons for tomorrow. We packed forty seven cards and twelve envelopes for the shop. The invoice totals thirty two dollars and five cents. Please reserve two hundred labels and a."
+    },
+    {
+      "words": 120,
+      "kind": "2",
+      "raw": "Please keep Wrennote and iPhone unchanged in this review. The note says \"three small boxes\" beside https://example.com/samples and joel@example.com. Share the next draft with Maria before delivery tomorrow. Please keep Wrennote and iPhone unchanged in this review. The note says \"three small boxes\" beside https://example.com/samples and joel@example.com. Share the next draft with Maria before delivery tomorrow. Please keep Wrennote and iPhone unchanged in this review. The note says \"three small boxes\" beside https://example.com/samples and joel@example.com. Share the next draft with Maria before delivery tomorrow. Please keep Wrennote and iPhone unchanged in this review. The note says \"three small boxes\" beside https://example.com/samples and joel@example.com. Share the next draft with Maria before delivery tomorrow. Please keep Wrennote and iPhone unchanged in this."
+    },
+    {
+      "words": 120,
+      "kind": "3",
+      "raw": "Tasks: bullet point, review the delivery schedule for tomorrow; next item, call the supplier after lunch; next point, send the revised invoice to the customer; new bullet, pack the samples for the shop. Tasks: bullet point, review the delivery schedule for tomorrow; next item, call the supplier after lunch; next point, send the revised invoice to the customer; new bullet, pack the samples for the shop. Tasks: bullet point, review the delivery schedule for tomorrow; next item, call the supplier after lunch; next point, send the revised invoice to the customer; new bullet, pack the samples for the shop. Tasks: bullet point, review the delivery schedule for tomorrow; next item, call the supplier after lunch; next point, send the revised."
+    }
+  ]
+}

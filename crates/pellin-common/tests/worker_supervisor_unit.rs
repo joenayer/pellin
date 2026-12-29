@@ -79,17 +79,21 @@ fn take_lifecycle_persists_audio_atomically_and_recovers_orphans_on_startup() {
     let rec = store.begin_recording("take-100").unwrap();
     assert_eq!(rec.status, TakeStatus::Recording);
 
-    let fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+    let fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt 0123456789abcdef0123456789abcdef-pcm";
     let pending = store.commit_audio("take-100", fake_wav).unwrap();
     assert_eq!(pending.status, TakeStatus::PendingDecode);
     assert_eq!(std::fs::read(&pending.wav_path).unwrap(), fake_wav);
 
     // Also add an interrupted Recording take (no WAV), a PendingDecode with missing WAV,
-    // and a corrupt JSON file to verify startup reconciliation handles all cleanly.
+    // a header-only 44-byte WAV (below MIN_WAV_BYTES), and a corrupt JSON file.
     store.begin_recording("take-mid-rec").unwrap();
     store.begin_recording("take-missing-wav").unwrap();
     let missing_wav_rec = store.commit_audio("take-missing-wav", fake_wav).unwrap();
     std::fs::remove_file(&missing_wav_rec.wav_path).unwrap();
+    store.begin_recording("take-truncated-wav").unwrap();
+    let _ = store
+        .commit_audio("take-truncated-wav", &[0u8; 44])
+        .unwrap();
     std::fs::write(dir.join("corrupt.json"), b"{not valid json").unwrap();
 
     // Simulate supervisor restart.
@@ -104,6 +108,10 @@ fn take_lifecycle_persists_audio_atomically_and_recovers_orphans_on_startup() {
     );
     assert_eq!(
         store.load_record("take-missing-wav").unwrap().status,
+        TakeStatus::Failed
+    );
+    assert_eq!(
+        store.load_record("take-truncated-wav").unwrap().status,
         TakeStatus::Failed
     );
 

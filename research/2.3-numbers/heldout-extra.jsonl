@@ -1,0 +1,60 @@
+{"id":"x001","raw":"please set aside forty seven ribbons for Friday","context":"count","expected":"please set aside 47 ribbons for Friday"}
+{"id":"x002","raw":"eighty three parcels arrived before noon","context":"count","expected":"83 parcels arrived before noon"}
+{"id":"x003","raw":"we need a hundred sleeves for the samples","context":"article hundred","expected":"we need 100 sleeves for the samples"}
+{"id":"x004","raw":"the warehouse holds six thousand two hundred and eighteen cartons","context":"scale","expected":"the warehouse holds 6,218 cartons"}
+{"id":"x005","raw":"the grant was two million three hundred thousand pounds","context":"money scale","expected":"the grant was £2,300,000"}
+{"id":"x006","raw":"the temperature fell to negative twelve degrees Celsius overnight","context":"signed temperature","expected":"the temperature fell to -12°C overnight"}
+{"id":"x007","raw":"the gauge reads minus zero point zero seven","context":"decimal precision","expected":"the gauge reads -0.07"}
+{"id":"x008","raw":"we forecast three point zero four million visits","context":"decimal scale","expected":"we forecast 3.04 million visits"}
+{"id":"x009","raw":"the return rate is seventeen point five percent this week","context":"percent","expected":"the return rate is 17.5% this week"}
+{"id":"x010","raw":"allow seven to thirteen working days for the repair","context":"range","expected":"allow 7 to 13 working days for the repair"}
+{"id":"x011","raw":"reserve from eighty through ninety seats near the stage","context":"range","expected":"reserve from 80 through 90 seats near the stage"}
+{"id":"x012","raw":"the blue stamp costs thirty two dollars","context":"bare dollars owner rule","expected":"the blue stamp costs $32"}
+{"id":"x013","raw":"refund nine dollars and seven cents to the customer","context":"money precision","expected":"refund $9.07 to the customer"}
+{"id":"x014","raw":"the courier charged sixty three euros","context":"euros","expected":"the courier charged €63"}
+{"id":"x015","raw":"the notebook costs eleven pounds and twenty pence","context":"pounds precision","expected":"the notebook costs £11.20"}
+{"id":"x016","raw":"we paid nineteen Canadian dollars for the test","context":"dollar currency","expected":"we paid CA$19 for the test"}
+{"id":"x017","raw":"mix a quarter teaspoon of salt into the glaze","context":"measure fraction","expected":"mix 1/4 teaspoon of salt into the glaze"}
+{"id":"x018","raw":"cut one half inch from the left edge","context":"measure fraction","expected":"cut 1/2 inch from the left edge"}
+{"id":"x019","raw":"pour three quarters cup into the bowl","context":"measure fraction","expected":"pour 3/4 cup into the bowl"}
+{"id":"x020","raw":"a dozen napkins should cover the table","context":"dozen","expected":"12 napkins should cover the table"}
+{"id":"x021","raw":"please pack four dozen envelopes for the fair","context":"dozen multiplier","expected":"please pack 48 envelopes for the fair"}
+{"id":"x022","raw":"she finished in the twenty seventh position","context":"ordinal","expected":"she finished in the 27th position"}
+{"id":"x023","raw":"this is our forty second shipment this month","context":"ordinal","expected":"this is our 42nd shipment this month"}
+{"id":"x024","raw":"the event is on November twenty fourth","context":"month day","expected":"the event is on November 24"}
+{"id":"x025","raw":"our records begin in nineteen eighty seven","context":"year cue","expected":"our records begin in 1987"}
+{"id":"x026","raw":"the archive from nineteen ninety nine is missing","context":"year cue","expected":"the archive from 1999 is missing"}
+{"id":"x027","raw":"we opened on July sixth twenty twenty one","context":"full date","expected":"we opened on July 6, 2021"}
+{"id":"x028","raw":"the next appointment is February twenty ninth twenty twenty eight","context":"valid leap date","expected":"the next appointment is February 29, 2028"}
+{"id":"x029","raw":"the notice says February thirtieth twenty twenty eight","context":"invalid date","expected":"the notice says February thirtieth twenty twenty eight"}
+{"id":"x030","raw":"our meeting starts at nine forty five","context":"clock cue","expected":"our meeting starts at 9:45"}
+{"id":"x031","raw":"please arrive by six fifteen pm","context":"clock meridiem","expected":"please arrive by 6:15 pm"}
+{"id":"x032","raw":"the alarm is set for eleven o'clock","context":"clock word","expected":"the alarm is set for 11:00"}
+{"id":"x033","raw":"find version seven point zero two in the archive","context":"version precision","expected":"find version 7.02 in the archive"}
+{"id":"x034","raw":"the final score was four to three","context":"score","expected":"the final score was 4 to 3"}
+{"id":"x035","raw":"use account number zero zero seven two one for the deposit","context":"identifier leading zeros","expected":"use account number 00721 for the deposit"}
+{"id":"x036","raw":"the phone number is oh eight zero six four two","context":"identifier oh","expected":"the phone number is 080642"}
+{"id":"x037","raw":"we have five","context":"bare count","expected":"we have 5"}
+{"id":"x038","raw":"nine arrived before the second truck","context":"initial count ordinal","expected":"9 arrived before the 2nd truck"}
+{"id":"x039","raw":"I can finish in one day if the paper arrives","context":"explicit duration","expected":"I can finish in 1 day if the paper arrives"}
+{"id":"x040","raw":"we ordered two hundred and nine labels and thirty sleeves","context":"independent counts","expected":"we ordered 209 labels and 30 sleeves"}
+{"id":"x041","raw":"the sample weighs sixteen ounces","context":"unit preservation","expected":"the sample weighs 16 ounces"}
+{"id":"x042","raw":"add one and five to separate rows","context":"noninternal and","expected":"add 1 and 5 to separate rows"}
+{"id":"x043","raw":"half the team will work from home tomorrow","context":"keep natural fraction","expected":"half the team will work from home tomorrow"}
+{"id":"x044","raw":"a quarter of the group preferred the red card","context":"keep natural fraction","expected":"a quarter of the group preferred the red card"}
+{"id":"x045","raw":"we will need a couple of extra chairs","context":"keep approximation","expected":"we will need a couple of extra chairs"}
+{"id":"x046","raw":"one day I will visit the new warehouse","context":"keep indefinite one","expected":"one day I will visit the new warehouse"}
+{"id":"x047","raw":"no one should move the samples without asking","context":"keep pronoun","expected":"no one should move the samples without asking"}
+{"id":"x048","raw":"this is one of the best displays we have built","context":"keep idiom","expected":"this is one of the best displays we have built"}
+{"id":"x049","raw":"the one I wanted has already sold","context":"keep pronoun","expected":"the one I wanted has already sold"}
+{"id":"x050","raw":"on the one hand the smaller box fits","context":"keep idiom","expected":"on the one hand the smaller box fits"}
+{"id":"x051","raw":"please book a one-on-one with the designer","context":"keep compound","expected":"please book a one-on-one with the designer"}
+{"id":"x052","raw":"this is a one-off request for the store","context":"keep compound","expected":"this is a one-off request for the store"}
+{"id":"x053","raw":"Formula One tickets arrived with the mail","context":"keep name","expected":"Formula One tickets arrived with the mail"}
+{"id":"x054","raw":"she played One Direction during the break","context":"keep name","expected":"she played One Direction during the break"}
+{"id":"x055","raw":"the sign says \"forty seven boxes\" in blue","context":"keep quote","expected":"the sign says \"forty seven boxes\" in blue"}
+{"id":"x056","raw":"first, check whether the parcel has arrived","context":"keep discourse","expected":"first, check whether the parcel has arrived"}
+{"id":"x057","raw":"the reminder says half three on Friday","context":"keep ambiguous clock","expected":"the reminder says half three on Friday"}
+{"id":"x058","raw":"the label says one hundred hundred sheets","context":"keep malformed number","expected":"the label says one hundred hundred sheets"}
+{"id":"x059","raw":"the supplier quoted twenty twenty six units","context":"keep ambiguous year","expected":"the supplier quoted twenty twenty six units"}
+{"id":"x060","raw":"leave 00072 as the account reference","context":"keep written identifier","expected":"leave 00072 as the account reference"}

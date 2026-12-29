@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Floating disc. Outer ink outline + white ring keep its edge at >= 4.26:1 against any app or photo. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape android:shape="oval"><solid android:color="@color/wren_float_outline" /></shape></item>
+    <item android:bottom="1.5dp" android:left="1.5dp" android:right="1.5dp" android:top="1.5dp">
+        <shape android:shape="oval"><solid android:color="@color/wren_float_ring" /></shape></item>
+    <item android:bottom="3.5dp" android:left="3.5dp" android:right="3.5dp" android:top="3.5dp">
+        <shape android:shape="oval"><solid android:color="@color/wren_live" /></shape></item>
+</layer-list>

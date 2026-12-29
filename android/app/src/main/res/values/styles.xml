@@ -1,0 +1,407 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!--
+      Wren 2.2 theme (design/2.0.1/DESIGN.md, design/2.2/colour/COLOUR.md). Ink on paper plus one
+      accent per colour scheme. Every colour here is a theme attribute (?attr/wren*, declared in the
+      generated attrs_wren.xml); Theme.Flow.Base (generated themes_schemes.xml) maps them to the default
+      scheme and ThemeOverlay.Wren.Scheme.<Name> remaps them without a restart. The only colour that is
+      not an attribute is wren_live: the live disc, its ring and the tally dot, while a microphone is
+      open. Errors and warnings are ink. Dynamic colour is off on purpose.
+    -->
+    <style name="Theme.Flow.Shell" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- No Material 3 surface tint: it blends colorPrimary into elevated sheets and dialogs,
+             turning raised paper into tinted grey. Raised surfaces stay wrenRaised. -->
+        <item name="elevationOverlayEnabled">false</item>
+        <item name="android:windowLightStatusBar">@bool/light_system_bars</item>
+        <!--
+          The UI face comes from the default text styles below, not a theme-wide fontFamily: a theme
+          fontFamily would override every textAppearance and put your words in the UI face.
+        -->
+        <item name="android:textViewStyle">@style/Wren.TextView</item>
+        <item name="android:textAppearance">@style/Wren.BodyInk</item>
+        <item name="materialButtonStyle">@style/Wren.Button</item>
+        <item name="materialButtonOutlinedStyle">@style/Wren.Button.Secondary</item>
+        <item name="borderlessButtonStyle">@style/Wren.Button.Quiet</item>
+        <item name="textInputStyle">@style/Wren.TextInput</item>
+        <item name="materialSwitchStyle">@style/Wren.Switch</item>
+        <item name="switchStyle">@style/Wren.SwitchCompat</item>
+        <item name="radioButtonStyle">@style/Wren.Radio</item>
+        <item name="sliderStyle">@style/Wren.Slider</item>
+        <item name="linearProgressIndicatorStyle">@style/Wren.Progress</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.Wren.Dialog</item>
+        <item name="textAppearanceHeadlineSmall">@style/Wren.Display</item>
+        <item name="textAppearanceTitleLarge">@style/Wren.Title</item>
+        <item name="textAppearanceTitleMedium">@style/Wren.Row</item>
+        <item name="textAppearanceBodyLarge">@style/Wren.BodyInk</item>
+        <item name="textAppearanceBodyMedium">@style/Wren.Meta</item>
+        <item name="textAppearanceLabelLarge">@style/Wren.Label</item>
+        <item name="shapeAppearanceCornerSmall">@style/Wren.Shape.Press</item>
+        <item name="shapeAppearanceCornerMedium">@style/Wren.Shape.Press</item>
+        <item name="shapeAppearanceCornerLarge">@style/Wren.Shape.Hold</item>
+    </style>
+    <!-- Theme.Flow.Base (generated) = Theme.Flow.Shell + the default scheme's colours. -->
+    <style name="Theme.Flow" parent="Theme.Flow.Base" />
+
+    <!-- Shapes: things you press are 12 dp; things that hold content are 20 dp; the mic is round. -->
+    <style name="Wren.Shape.Press" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">12dp</item>
+    </style>
+    <style name="Wren.Shape.Hold" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">20dp</item>
+    </style>
+
+    <!-- Type. Atkinson Hyperlegible Next for the app's words, Literata for yours, Mono for facts. -->
+    <style name="Wren.Text" parent="TextAppearance.Material3.BodyLarge">
+        <item name="android:fontFamily">@font/wren_ui</item>
+        <item name="fontFamily">@font/wren_ui</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+    <style name="Wren.Display" parent="Wren.Text">
+        <item name="android:fontFamily">@font/wren_ui_semibold</item>
+        <item name="fontFamily">@font/wren_ui_semibold</item>
+        <item name="android:textSize">28sp</item>
+        <item name="lineHeight">34sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">34sp</item>
+        <item name="android:textColor">?attr/wrenInk</item>
+    </style>
+    <style name="Wren.Title" parent="Wren.Text">
+        <item name="android:fontFamily">@font/wren_ui_semibold</item>
+        <item name="fontFamily">@font/wren_ui_semibold</item>
+        <item name="android:textSize">20sp</item>
+        <item name="lineHeight">26sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">26sp</item>
+        <item name="android:textColor">?attr/wrenInk</item>
+    </style>
+    <style name="Wren.Row" parent="Wren.Text">
+        <item name="android:fontFamily">@font/wren_ui_medium</item>
+        <item name="fontFamily">@font/wren_ui_medium</item>
+        <item name="android:textSize">16sp</item>
+        <item name="lineHeight">22sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">22sp</item>
+        <item name="android:textColor">?attr/wrenInk</item>
+    </style>
+    <style name="Wren.Body" parent="Wren.Text">
+        <item name="android:textSize">16sp</item>
+        <item name="lineHeight">22sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">22sp</item>
+        <item name="android:textColor">?attr/wrenInkMuted</item>
+    </style>
+    <!-- Default text: the UI face, 16 sp, ink. Plain and code-built TextViews start here. -->
+    <style name="Wren.BodyInk" parent="Wren.Text">
+        <item name="android:textSize">16sp</item>
+        <item name="lineHeight">22sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">22sp</item>
+        <item name="android:textColor">?attr/wrenInk</item>
+    </style>
+    <style name="Wren.TextView" parent="android:Widget.TextView">
+        <item name="android:textAppearance">@style/Wren.BodyInk</item>
+    </style>
+    <style name="Wren.Meta" parent="Wren.Text">
+        <item name="android:textSize">14sp</item>
+        <item name="lineHeight">20sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">20sp</item>
+        <item name="android:textColor">?attr/wrenInkMuted</item>
+    </style>
+    <style name="Wren.Group" parent="Wren.Text">
+        <item name="android:fontFamily">@font/wren_ui_semibold</item>
+        <item name="fontFamily">@font/wren_ui_semibold</item>
+        <item name="android:textSize">14sp</item>
+        <item name="lineHeight">20sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">20sp</item>
+        <item name="android:textColor">?attr/wrenInkMuted</item>
+    </style>
+    <style name="Wren.Label" parent="Wren.Text">
+        <item name="android:fontFamily">@font/wren_ui_semibold</item>
+        <item name="fontFamily">@font/wren_ui_semibold</item>
+        <item name="android:textSize">16sp</item>
+    </style>
+    <style name="Wren.Words" parent="TextAppearance.Material3.BodyLarge">
+        <item name="android:fontFamily">@font/wren_words</item>
+        <item name="fontFamily">@font/wren_words</item>
+        <item name="android:textColor">?attr/wrenInk</item>
+        <item name="android:textSize">20sp</item>
+        <item name="lineHeight">30sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">30sp</item>
+        <item name="android:letterSpacing">0</item>
+    </style>
+    <style name="Wren.Words.M" parent="Wren.Words">
+        <item name="android:textSize">17sp</item>
+        <item name="lineHeight">25sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">25sp</item>
+    </style>
+    <style name="Wren.Words.S" parent="Wren.Words">
+        <item name="android:textSize">16sp</item>
+        <item name="lineHeight">23sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">23sp</item>
+    </style>
+    <style name="Wren.Num" parent="Wren.Text">
+        <item name="android:fontFamily">@font/wren_num</item>
+        <item name="fontFamily">@font/wren_num</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">?attr/wrenInkMuted</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+    </style>
+    <style name="Wren.Num.Timer" parent="Wren.Num">
+        <item name="android:fontFamily">@font/wren_num_medium</item>
+        <item name="fontFamily">@font/wren_num_medium</item>
+        <item name="android:textSize">17sp</item>
+        <item name="android:textColor">?attr/wrenInk</item>
+    </style>
+    <!-- The note recorder's elapsed time (DESIGN.md: elapsed time 56/60).
+         Same mono face and tabular numerals as Wren.Num.Timer, at the
+         display size the shared scale reserves for elapsed time, so the
+         one fact this screen exists for reads at a glance. -->
+    <style name="Wren.Num.RecorderTimer" parent="Wren.Num">
+        <item name="android:fontFamily">@font/wren_num_medium</item>
+        <item name="fontFamily">@font/wren_num_medium</item>
+        <item name="android:textSize">56sp</item>
+        <item name="lineHeight">60sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">60sp</item>
+        <item name="android:textColor">?attr/wrenInk</item>
+    </style>
+
+    <!-- 2.0 style names kept so every layout and screen adopts Wren at once. -->
+    <style name="Flow.Panel" parent="Widget.Material3.CardView.Filled">
+        <item name="cardBackgroundColor">?attr/wrenRaised</item>
+        <item name="strokeColor">?attr/wrenLine</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="cardCornerRadius">20dp</item>
+        <item name="cardElevation">0dp</item>
+    </style>
+    <style name="Flow.Title" parent="Wren.Display" />
+    <style name="Flow.AppTitle" parent="Wren.Title" />
+    <style name="Flow.SectionTitle" parent="Wren.Group" />
+    <style name="Flow.Body" parent="Wren.Body" />
+    <style name="Flow.Support" parent="Wren.Meta" />
+    <style name="Flow.BandTitle" parent="Wren.Title" />
+    <style name="Flow.BandMeta" parent="Wren.Num" />
+    <style name="Flow.Transcript" parent="Wren.Words" />
+
+    <!--
+      Buttons: the accent fills the primary button, the tonal secondary sits on accent-container,
+      the quiet button is accent as text. Still red is a rectangle; only a live disc is a red disc.
+    -->
+    <style name="Wren.Button" parent="Widget.Material3.Button">
+        <item name="android:minHeight">52dp</item>
+        <item name="android:textAppearance">@style/Wren.Label</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="backgroundTint">@color/wren_button_fill</item>
+        <item name="android:textColor">@color/wren_button_label</item>
+        <item name="iconTint">@color/wren_button_label</item>
+        <item name="cornerRadius">12dp</item>
+        <item name="android:insetTop">2dp</item>
+        <item name="android:insetBottom">2dp</item>
+        <item name="rippleColor">#33FFFFFF</item>
+    </style>
+    <style name="Wren.Button.Secondary" parent="Widget.Material3.Button.UnelevatedButton">
+        <item name="android:minHeight">52dp</item>
+        <item name="android:textAppearance">@style/Wren.Label</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="backgroundTint">@color/wren_tonal_fill</item>
+        <item name="android:textColor">@color/wren_tonal_label</item>
+        <item name="iconTint">@color/wren_tonal_label</item>
+        <item name="strokeWidth">0dp</item>
+        <item name="cornerRadius">12dp</item>
+        <item name="android:insetTop">2dp</item>
+        <item name="android:insetBottom">2dp</item>
+        <item name="rippleColor">?attr/wrenLineStrong</item>
+    </style>
+    <!-- Destructive actions stay ink: in Wren red is the brand, never a warning. -->
+    <style name="Wren.Button.Neutral" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:minHeight">52dp</item>
+        <item name="android:textAppearance">@style/Wren.Label</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="backgroundTint">@android:color/transparent</item>
+        <item name="android:textColor">?attr/wrenInk</item>
+        <item name="iconTint">?attr/wrenInk</item>
+        <item name="strokeColor">?attr/wrenLineStrong</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="cornerRadius">12dp</item>
+        <item name="android:insetTop">2dp</item>
+        <item name="android:insetBottom">2dp</item>
+        <item name="rippleColor">?attr/wrenLine</item>
+    </style>
+    <style name="Wren.Button.Quiet" parent="Widget.Material3.Button.TextButton">
+        <item name="android:minHeight">48dp</item>
+        <item name="android:textAppearance">@style/Wren.Label</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:textColor">@color/wren_quiet_label</item>
+        <item name="iconTint">@color/wren_quiet_label</item>
+        <item name="cornerRadius">12dp</item>
+        <item name="rippleColor">?attr/wrenAccentContainer</item>
+    </style>
+    <!-- Icon-only 48 dp button for top bars. Ink: the app bar stays paper with ink icons. -->
+    <style name="Wren.IconButton" parent="Widget.Material3.Button.IconButton">
+        <item name="android:minWidth">48dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:padding">12dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="iconTint">?attr/wrenInk</item>
+        <item name="iconSize">24dp</item>
+        <item name="iconPadding">0dp</item>
+        <item name="iconGravity">textStart</item>
+        <item name="rippleColor">?attr/wrenLine</item>
+    </style>
+    <!-- Recorder side controls (Pause, Discard): 56 dp, pressed things are 12 dp, never round. -->
+    <style name="Wren.SideButton" parent="Widget.Material3.Button.UnelevatedButton">
+        <item name="android:minWidth">56dp</item>
+        <item name="android:minHeight">56dp</item>
+        <item name="android:padding">16dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="backgroundTint">?attr/wrenPaperSunk</item>
+        <item name="iconTint">?attr/wrenInk</item>
+        <item name="iconSize">24dp</item>
+        <item name="iconPadding">0dp</item>
+        <item name="iconGravity">textStart</item>
+        <item name="cornerRadius">12dp</item>
+        <item name="rippleColor">?attr/wrenLine</item>
+    </style>
+    <!-- The record disc. Round because it listens. disc-idle at rest (ink in Wren); the code paints it live while the mic is open. -->
+    <style name="Wren.Disc" parent="Widget.Material3.Button.UnelevatedButton">
+        <item name="android:minWidth">72dp</item>
+        <item name="android:minHeight">72dp</item>
+        <item name="android:padding">0dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="backgroundTint">?attr/wrenDiscIdle</item>
+        <item name="iconTint">?attr/wrenOnDiscIdle</item>
+        <item name="iconSize">34dp</item>
+        <item name="iconPadding">0dp</item>
+        <item name="iconGravity">textStart</item>
+        <item name="cornerRadius">36dp</item>
+        <item name="rippleColor">#33FFFFFF</item>
+    </style>
+
+    <!-- Settings building blocks. -->
+    <style name="Wren.GroupHeader" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">36dp</item>
+        <item name="android:paddingBottom">4dp</item>
+        <item name="android:accessibilityHeading" tools:targetApi="28">true</item>
+        <item name="android:textAppearance">@style/Wren.Group</item>
+    </style>
+    <style name="Wren.RowHelp" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textAppearance">@style/Wren.Meta</item>
+    </style>
+    <style name="Wren.RowButton" parent="Widget.Material3.Button.TextButton">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">56dp</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:paddingStart">0dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:paddingLeft">0dp</item>
+        <item name="android:paddingRight">4dp</item>
+        <item name="android:textAlignment">viewStart</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:textAppearance">@style/Wren.Row</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:textColor">?attr/wrenInk</item>
+        <item name="iconGravity">end</item>
+        <item name="iconTint">?attr/wrenInkMuted</item>
+        <item name="iconSize">20dp</item>
+        <item name="cornerRadius">0dp</item>
+        <item name="rippleColor">?attr/wrenLine</item>
+    </style>
+
+    <!-- Fields. The focused stroke is the focus ring: ink in Wren, the accent elsewhere. -->
+    <style name="Wren.TextInput" parent="Widget.Material3.TextInputLayout.OutlinedBox">
+        <item name="boxStrokeColor">@color/wren_field_stroke</item>
+        <item name="boxCornerRadiusTopStart">12dp</item>
+        <item name="boxCornerRadiusTopEnd">12dp</item>
+        <item name="boxCornerRadiusBottomStart">12dp</item>
+        <item name="boxCornerRadiusBottomEnd">12dp</item>
+        <item name="hintTextColor">?attr/wrenInkMuted</item>
+    </style>
+    <!-- Your words sit on sunk paper, set in Literata. -->
+    <style name="Wren.TextInput.Words" parent="Widget.Material3.TextInputLayout.FilledBox">
+        <item name="boxBackgroundColor">?attr/wrenPaperSunk</item>
+        <item name="boxStrokeWidth">0dp</item>
+        <item name="boxStrokeWidthFocused">2dp</item>
+        <item name="boxStrokeColor">@color/wren_field_stroke</item>
+        <item name="boxCornerRadiusTopStart">12dp</item>
+        <item name="boxCornerRadiusTopEnd">12dp</item>
+        <item name="boxCornerRadiusBottomStart">12dp</item>
+        <item name="boxCornerRadiusBottomEnd">12dp</item>
+        <item name="hintTextColor">?attr/wrenInkMuted</item>
+        <item name="android:textColorHint">?attr/wrenInkMuted</item>
+    </style>
+    <style name="Wren.TextInput.Search" parent="Widget.Material3.TextInputLayout.FilledBox.Dense">
+        <item name="boxBackgroundColor">?attr/wrenPaperSunk</item>
+        <item name="boxStrokeWidth">0dp</item>
+        <item name="boxStrokeWidthFocused">2dp</item>
+        <item name="boxStrokeColor">@color/wren_field_stroke</item>
+        <item name="boxCornerRadiusTopStart">12dp</item>
+        <item name="boxCornerRadiusTopEnd">12dp</item>
+        <item name="boxCornerRadiusBottomStart">12dp</item>
+        <item name="boxCornerRadiusBottomEnd">12dp</item>
+        <item name="startIconTint">?attr/wrenInkMuted</item>
+        <item name="hintTextColor">?attr/wrenInkMuted</item>
+        <item name="android:textColorHint">?attr/wrenInkMuted</item>
+    </style>
+    <!-- Switches: the accent when on, line-strong when off, so on and off differ in more than position. -->
+    <style name="Wren.Switch" parent="Widget.Material3.CompoundButton.MaterialSwitch">
+        <item name="android:minHeight">56dp</item>
+    </style>
+    <style name="Wren.SwitchCompat" parent="Widget.Material3.CompoundButton.Switch">
+        <item name="android:minHeight">56dp</item>
+        <item name="android:textAppearance">@style/Wren.Row</item>
+        <item name="useMaterialThemeColors">false</item>
+        <item name="thumbTint">@color/wren_switch_thumb</item>
+        <item name="trackTint">@color/wren_switch_track</item>
+        <item name="android:background">@null</item>
+    </style>
+    <style name="Wren.Radio" parent="Widget.Material3.CompoundButton.RadioButton">
+        <item name="android:minHeight">52dp</item>
+        <item name="android:textAppearance">@style/Wren.Row</item>
+        <item name="useMaterialThemeColors">false</item>
+        <item name="buttonTint">@color/wren_radio</item>
+    </style>
+    <style name="Wren.Slider" parent="Widget.Material3.Slider">
+        <item name="thumbColor">?attr/wrenAccent</item>
+        <item name="trackColorActive">?attr/wrenAccent</item>
+        <item name="trackColorInactive">?attr/wrenPaperSunk</item>
+        <item name="tickVisible">false</item>
+        <item name="trackStopIndicatorSize">0dp</item>
+    </style>
+    <!-- Progress: the accent chunk on a sunk track (at least 3:1 in every scheme). -->
+    <style name="Wren.Progress" parent="Widget.Material3.LinearProgressIndicator">
+        <item name="indicatorColor">?attr/wrenAccent</item>
+        <item name="trackColor">?attr/wrenPaperSunk</item>
+        <item name="trackCornerRadius">3dp</item>
+        <item name="trackThickness">6dp</item>
+        <item name="trackStopIndicatorSize">0dp</item>
+        <item name="indicatorTrackGapSize">0dp</item>
+    </style>
+    <style name="ThemeOverlay.Wren.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorPrimary">?attr/wrenAccent</item>
+        <item name="colorSurface">?attr/wrenRaised</item>
+        <item name="colorSurfaceContainerHigh">?attr/wrenRaised</item>
+        <item name="elevationOverlayEnabled">false</item>
+        <item name="android:textColorPrimary">?attr/wrenInk</item>
+        <item name="android:textColorAlertDialogListItem">?attr/wrenInk</item>
+        <item name="materialAlertDialogTitleTextStyle">@style/Wren.DialogTitle</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Wren.Button.Quiet</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Wren.Button.Quiet</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Wren.Button.Quiet</item>
+        <item name="shapeAppearanceCornerExtraLarge">@style/Wren.Shape.Hold</item>
+    </style>
+    <style name="Wren.DialogTitle" parent="MaterialAlertDialog.Material3.Title.Text">
+        <item name="android:textAppearance">@style/Wren.Title</item>
+    </style>
+
+    <bool name="light_system_bars">true</bool>
+</resources>
