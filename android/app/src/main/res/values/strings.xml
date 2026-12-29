@@ -361,4 +361,18 @@
 <string name="bubble_customization_alpha_floor_note">The floating microphone never fades past 35% visible, so you can always find it.</string>
 <string name="bubble_customization_custom_colour">Custom colour</string>
 <string name="bubble_customization_reset">Reset size, colour and transparency to defaults</string>
+    <string name="battery_reliability_title">Keep running in background</string>
+    <string name="battery_reliability_info_cd">About Keep running in background</string>
+    <string name="battery_reliability_help">%1$s starts automatically after a phone reboot when the floating microphone is on. Setting Battery to Unrestricted prevents Android from stopping the floating microphone. On Samsung phones, also open Device care → Battery → Background usage limits → Never auto sleeping apps and add %1$s.</string>
+    <string name="battery_reliability_open_failed">Could not open battery settings. Open phone settings and set Battery for %1$s to Unrestricted.</string>
+    <string name="battery_reliability_headline_warning">Battery optimization can stop %1$s</string>
+    <string name="battery_reliability_headline_unrestricted">Unrestricted battery active</string>
+    <string name="battery_reliability_detail_needs_unrestricted_active">Allow unrestricted background battery so Android keeps the floating microphone ready after reboot.</string>
+    <string name="battery_reliability_detail_needs_unrestricted_inactive">Allow unrestricted background battery so Android keeps %1$s ready after reboot once the floating microphone is on and overlay permission is allowed.</string>
+    <string name="battery_reliability_detail_ready_active">Auto-starts after reboot and stays ready in the background.</string>
+    <string name="battery_reliability_detail_ready_inactive">Unrestricted battery is active. Auto-start after reboot will apply once the floating microphone is turned on and overlay permission is allowed.</string>
+    <string name="battery_reliability_samsung_checklist">Samsung checklist: set Battery to Unrestricted and add %1$s under Device care → Battery → Background usage limits → Never auto sleeping apps.</string>
+    <string name="battery_reliability_action_allow">Allow unrestricted battery</string>
+    <string name="battery_reliability_action_open">Open battery settings</string>
+    <string name="battery_reliability_action_manage">Battery settings</string>
 </resources>
