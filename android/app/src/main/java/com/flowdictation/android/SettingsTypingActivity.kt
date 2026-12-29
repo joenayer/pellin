@@ -313,6 +313,7 @@ class SettingsTypingActivity : FlowActivity() {
     private fun syncBubble(enabled: Boolean): Boolean = try {
         if (enabled) startForegroundService(DictationService.setBubbleIntent(this, true))
         else startService(DictationService.setBubbleIntent(this, false))
+        PellinQuickSettingsTileService.requestRefresh(this)
         true
     } catch (_: Exception) {
         message("Could not update the floating microphone. Reopen ${Brand.NAME} and try again.")
