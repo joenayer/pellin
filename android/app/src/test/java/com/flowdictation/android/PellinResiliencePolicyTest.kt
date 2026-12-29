@@ -133,6 +133,21 @@ class PellinResiliencePolicyTest {
     }
 
     @Test
+    fun bootReceiverOnlyAcceptsPostUnlockBootAndPackageReplaced() {
+        assertEquals(
+            PellinLifecycleTrigger.BOOT_COMPLETED,
+            PellinBootReceiver.mapActionToTrigger(android.content.Intent.ACTION_BOOT_COMPLETED),
+        )
+        assertEquals(
+            PellinLifecycleTrigger.PACKAGE_REPLACED,
+            PellinBootReceiver.mapActionToTrigger(android.content.Intent.ACTION_MY_PACKAGE_REPLACED),
+        )
+        assertEquals(null, PellinBootReceiver.mapActionToTrigger(android.content.Intent.ACTION_LOCKED_BOOT_COMPLETED))
+        assertEquals(null, PellinBootReceiver.mapActionToTrigger(null))
+        assertEquals(null, PellinBootReceiver.mapActionToTrigger("com.example.SPOOFED"))
+    }
+
+    @Test
     fun prefsAndServiceActionsMatchRealHostContracts() {
         assertEquals("flow_dictation", Prefs.PREFS_NAME_PUBLIC)
         assertEquals("bubble_enabled", Prefs.KEY_BUBBLE_PUBLIC)

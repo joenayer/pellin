@@ -1352,8 +1352,11 @@ class DictationService : Service(), DictationListener {
 
     // InlinedApi is safe here: the FGS type constants are compile-time ints
     // and each use is SDK-guarded (mic >= 29, specialUse >= 34).
+    // When `mic = true` (or `rethrowOnError = true`), exceptions propagate to
+    // handleStart/handleRestoreDiscard so MicStartFailure.classify + failKeepingTake
+    // abort before AudioCapture opens. Idle specialUse starts catch and stopSelf cleanly.
     @SuppressLint("InlinedApi")
-    private fun foreground(text: String, mic: Boolean = false) {
+    private fun foreground(text: String, mic: Boolean = false, rethrowOnError: Boolean = mic) {
         if (destroyed) return
         val notification = buildNotification(text)
         try {
@@ -1374,9 +1377,11 @@ class DictationService : Service(), DictationListener {
                 startForeground(NOTIF_ID, notification)
             }
         } catch (err: SecurityException) {
+            if (rethrowOnError) throw err
             Log.w("DictationService", "startForeground denied by SecurityException (mic=$mic): ${err.message}")
             stopSelf()
         } catch (err: IllegalStateException) {
+            if (rethrowOnError) throw err
             val fgsDenied = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 err is ForegroundServiceStartNotAllowedException
             Log.w("DictationService", "startForeground blocked (fgsDenied=$fgsDenied, mic=$mic): ${err.message}")

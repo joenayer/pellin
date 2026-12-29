@@ -14,11 +14,15 @@ import android.content.Intent
 class PellinBootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
-        val trigger = when (intent?.action) {
+        val trigger = mapActionToTrigger(intent?.action) ?: return
+        PellinServiceReviver.reviveIfEnabled(context, trigger)
+    }
+
+    companion object {
+        internal fun mapActionToTrigger(action: String?): PellinLifecycleTrigger? = when (action) {
             Intent.ACTION_BOOT_COMPLETED -> PellinLifecycleTrigger.BOOT_COMPLETED
             Intent.ACTION_MY_PACKAGE_REPLACED -> PellinLifecycleTrigger.PACKAGE_REPLACED
-            else -> return
+            else -> null
         }
-        PellinServiceReviver.reviveIfEnabled(context, trigger)
     }
 }
