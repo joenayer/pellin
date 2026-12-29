@@ -11,6 +11,10 @@ import android.util.Log
 /**
  * Auto-starts [DictationService] in `specialUse` foreground mode after device boot,
  * first unlock, or APK update (ADR-005). Never starts `microphone` FGS on boot.
+ *
+ * Enforces user opt-out via persisted `bubble_enabled` preference and routes OS-blocked
+ * foreground-service starts (Android 15+ `SYSTEM_ALERT_WINDOW` tightening) to a
+ * WorkManager / tap-to-resume fallback rather than silently dropping revival.
  */
 class PellinBootReceiver : BroadcastReceiver() {
 
@@ -24,8 +28,18 @@ class PellinBootReceiver : BroadcastReceiver() {
         }
 
         val userManager = context.getSystemService(UserManager::class.java)
-        if (userManager != null && !userManager.isUserUnlocked) {
+        val isUnlocked = userManager == null || userManager.isUserUnlocked
+        if (!isUnlocked) {
             Log.i(TAG, "Deferring Pellin auto-start until user unlocks credential-encrypted storage ($action)")
+            return
+        }
+        // Once the user is already unlocked, BOOT_COMPLETED is the canonical boot trigger.
+        if (action == Intent.ACTION_LOCKED_BOOT_COMPLETED) {
+            return
+        }
+
+        if (!isBubbleEnabled(context)) {
+            Log.i(TAG, "Skipping Pellin auto-start: floating bubble disabled by user ($action)")
             return
         }
 
@@ -45,11 +59,37 @@ class PellinBootReceiver : BroadcastReceiver() {
             }
         } catch (err: RuntimeException) {
             Log.w(TAG, "Auto-start foreground service blocked by OS ($action): ${err.message}")
+            onFgsBlockedFallback(context, action)
         }
+    }
+
+    private fun isBubbleEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_BUBBLE_ENABLED, false)
     }
 
     companion object {
         private const val TAG = "PellinBootReceiver"
+        const val PREFS_NAME = "flow_dictation_prefs"
+        const val KEY_BUBBLE_ENABLED = "bubble_enabled"
         const val ACTION_AUTO_START_IDLE = "com.flowdictation.android.action.AUTO_START_IDLE"
+
+        /**
+         * Host-overridable fallback invoked when Android 15+ blocks direct FGS start from
+         * a broadcast receiver. Default broadcasts an internal revival action that the host
+         * wires to `WorkManager` expedited revival / tap-to-resume notification.
+         */
+        @Volatile
+        var onFgsBlockedFallback: (Context, String) -> Unit = { ctx, triggerAction ->
+            val fallback = Intent(ACTION_SCHEDULE_REVIVAL_FALLBACK).apply {
+                setPackage(ctx.packageName)
+                putExtra(EXTRA_TRIGGER_ACTION, triggerAction)
+            }
+            ctx.sendBroadcast(fallback)
+        }
+
+        const val ACTION_SCHEDULE_REVIVAL_FALLBACK =
+            "com.flowdictation.android.action.SCHEDULE_REVIVAL_FALLBACK"
+        const val EXTRA_TRIGGER_ACTION = "trigger_action"
     }
 }

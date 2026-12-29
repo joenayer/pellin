@@ -46,5 +46,11 @@ for req in README.md CONSTRAINTS.md AGENTS.md CHANGELOG.md LICENSE; do
     exit 1
   fi
 done
+python3 -c "import glob, sys, xml.etree.ElementTree as ET
+files = sorted(glob.glob('android/**/*.xml', recursive=True))
+assert files, 'No Android XML files found under android/'
+for f in files:
+    ET.parse(f)
+"
 
 echo "ALL PELLIN GATES PASSED."

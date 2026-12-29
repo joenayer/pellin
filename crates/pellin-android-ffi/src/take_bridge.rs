@@ -1,10 +1,20 @@
 //! Shared atomic `takes/` bridge for Pellin Android (ADR-001, ADR-005).
+//!
+//! Note on vocabulary: internal `TakeStatus::Delivered` mirrors `pellin-common` for storage
+//! compatibility, while all UI-facing labels exported to Android strictly use Pellin's fixed
+//! UI vocabulary (`Paste again`, `Try again` — never `"Deliver"`). Callers should invoke
+//! [`AndroidTakeBridge::export_past_dictations_json`] on a background I/O dispatcher.
 
 use std::io;
 use std::path::Path;
 
 use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
 use serde::Serialize;
+
+/// Minimum valid WAV byte length (44-byte RIFF/PCM header + at least 1 payload byte).
+pub const MIN_WAV_BYTES: usize = 45;
+/// Maximum WAV payload accepted by the Android bridge (64 MiB).
+pub const MAX_WAV_BYTES: usize = 64 * 1024 * 1024;
 
 /// Fixed-vocabulary row exported to Android's `Past dictations` UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -30,14 +40,43 @@ impl AndroidTakeBridge {
         })
     }
 
-    /// Records a new take and durably commits its WAV bytes BEFORE decode begins.
+    /// Validates `wav_bytes`, creates the take record, and durably commits its WAV bytes
+    /// BEFORE decode begins. If committing audio fails, transitions the take to `Failed`
+    /// so it never stays stuck in `Recording`.
     pub fn begin_and_commit_audio(
         &self,
         take_id: &str,
         wav_bytes: &[u8],
     ) -> io::Result<TakeRecord> {
+        if wav_bytes.len() < MIN_WAV_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "wav_bytes too short ({} bytes; minimum {MIN_WAV_BYTES} bytes)",
+                    wav_bytes.len()
+                ),
+            ));
+        }
+        if wav_bytes.len() > MAX_WAV_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "wav_bytes exceeds maximum size ({} > {MAX_WAV_BYTES} bytes)",
+                    wav_bytes.len()
+                ),
+            ));
+        }
+
         let _ = self.store.begin_recording(take_id)?;
-        self.store.commit_audio(take_id, wav_bytes)
+        match self.store.commit_audio(take_id, wav_bytes) {
+            Ok(record) => Ok(record),
+            Err(err) => {
+                let _ = self
+                    .store
+                    .mark_failed(take_id, format!("audio commit failed: {err}"));
+                Err(err)
+            }
+        }
     }
 
     /// Marks any interrupted take whose WAV audio is intact as `Orphaned` so Android's
@@ -46,7 +85,7 @@ impl AndroidTakeBridge {
         self.store.recover_orphans_on_startup()
     }
 
-    /// Marks a take as pasted/delivered after ASR + dictionary pass succeed.
+    /// Internal state transition marking a take as pasted/completed after ASR + dictionary pass.
     pub fn mark_delivered(
         &self,
         take_id: &str,
@@ -57,6 +96,7 @@ impl AndroidTakeBridge {
     }
 
     /// Serializes all takes newest-first with fixed Pellin UI labels (`Try again` / `Paste again`).
+    /// Must be called off the Android main thread.
     pub fn export_past_dictations_json(&self) -> io::Result<String> {
         let mut records = self.store.list_all()?;
         records.sort_by(|a, b| {
@@ -71,7 +111,7 @@ impl AndroidTakeBridge {
                 let audio_available = rec
                     .wav_path
                     .metadata()
-                    .map(|m| m.is_file() && m.len() > 0)
+                    .map(|m| m.is_file() && m.len() >= MIN_WAV_BYTES as u64)
                     .unwrap_or(false);
                 let text = rec
                     .delivered_text

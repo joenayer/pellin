@@ -1,4 +1,8 @@
 //! Shared zero-latency `Aho-Corasick` dictionary bridge for Pellin Android (ADR-003, ADR-005).
+//!
+//! Thread-safety: JNI/UniFFI hosts must wrap [`AndroidDictionaryBridge`] in a `Mutex` (or
+//! single-writer actor) for `&mut self` mutations and convert `io::Error` into host errors
+//! without panicking across the FFI boundary.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,8 +13,9 @@ use pellin_core::dictionary::{
 
 /// Transactional wrapper over `pellin-core::dictionary` for Android JNI/UniFFI callers.
 ///
-/// Enforces `Staged -> Active` sovereignty and guarantees atomic disk persistence before
-/// committing in-memory or live state.
+/// Enforces `Staged -> Active` sovereignty and uses a strict prepare-then-swap sequence
+/// (compile -> atomic disk write -> infallible `ArcSwap` store) so disk and live memory
+/// never split-brain.
 pub struct AndroidDictionaryBridge {
     path: PathBuf,
     store: DictionaryStore,
@@ -18,13 +23,13 @@ pub struct AndroidDictionaryBridge {
 }
 
 impl AndroidDictionaryBridge {
-    /// Opens an existing `dictionary.json` or initializes an empty store at `path`.
+    /// Opens an existing `dictionary.json` or initializes an empty store when `path` does not exist.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let store = if path.exists() {
-            DictionaryStore::load_json(&path)?
-        } else {
-            DictionaryStore::new()
+        let store = match DictionaryStore::load_json(&path) {
+            Ok(loaded) => loaded,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => DictionaryStore::new(),
+            Err(err) => return Err(err),
         };
         let live = LiveDictionary::try_new(&store)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
@@ -112,12 +117,13 @@ impl AndroidDictionaryBridge {
     }
 
     fn commit_active_change(&mut self, next: DictionaryStore) -> io::Result<()> {
-        CompiledDictionary::compile(next.entries())
+        // 1. Prepare: compile the immutable automaton before touching disk.
+        let compiled = CompiledDictionary::compile(next.entries())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        // 2. Persist atomically to disk.
         next.save_atomic_json(&self.path)?;
-        self.live
-            .try_reload(&next)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        // 3. Infallible swap into the lock-free live handle and store.
+        self.live.swap_compiled(compiled);
         self.store = next;
         Ok(())
     }

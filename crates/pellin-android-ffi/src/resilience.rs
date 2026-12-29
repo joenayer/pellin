@@ -17,12 +17,15 @@ pub enum LifecycleTrigger {
     TaskRemoved,
 }
 
-/// Current Android runtime permission and service state.
+/// Current Android runtime state relevant to starting/reviving idle `specialUse` FGS.
+///
+/// Microphone permission is intentionally excluded here: boot/revival only starts the idle
+/// `specialUse` floating-capsule service (never `microphone` FGS on boot) and microphone
+/// readiness is evaluated separately in [`evaluate_health`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TriggerContext {
     pub bubble_enabled: bool,
     pub overlay_granted: bool,
-    pub mic_granted: bool,
     pub user_unlocked: bool,
     pub foreground_service_running: bool,
 }
@@ -36,7 +39,7 @@ pub enum LifecycleAction {
     ScheduleWorkManagerRevival,
     /// Defer until `USER_UNLOCKED` / `BOOT_COMPLETED` because credential-encrypted prefs are locked.
     WaitForUserUnlock,
-    /// Do nothing (bubble disabled, overlay revoked, or service already running).
+    /// Do nothing (bubble disabled, overlay revoked, already unlocked on `LockedBootCompleted`, or service running).
     NoOp,
 }
 
@@ -58,16 +61,11 @@ pub fn evaluate_lifecycle_trigger(
 
     match trigger {
         LifecycleTrigger::TaskRemoved => LifecycleAction::ScheduleWorkManagerRevival,
+        // Once the user is already unlocked, `BOOT_COMPLETED` is the canonical trigger.
+        LifecycleTrigger::LockedBootCompleted => LifecycleAction::NoOp,
         LifecycleTrigger::BootCompleted
         | LifecycleTrigger::PackageReplaced
         | LifecycleTrigger::AccessibilityConnected => {
-            if ctx.foreground_service_running {
-                LifecycleAction::NoOp
-            } else {
-                LifecycleAction::StartSpecialUseForegroundService
-            }
-        }
-        LifecycleTrigger::LockedBootCompleted => {
             if ctx.foreground_service_running {
                 LifecycleAction::NoOp
             } else {

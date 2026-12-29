@@ -59,14 +59,14 @@ jobs:
         run: cargo test -p pellin
 
   windows-check:
-    name: Windows Target Check (Job Object, Supervisor & Native UI)
+    name: Windows Target Check (Job Object, Supervisor, Native UI & Android FFI)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check -p pellin-common -p pellin-ui --all-targets
-      - run: cargo test -p pellin-common -p pellin-ui
+      - run: cargo check -p pellin-common -p pellin-ui -p pellin-android-ffi --all-targets
+      - run: cargo test -p pellin-common -p pellin-ui -p pellin-android-ffi
 
   guardrails:
     name: Floor & Hygiene Guardrails
@@ -90,3 +90,4 @@ jobs:
           for f in README.md CONSTRAINTS.md AGENTS.md CHANGELOG.md LICENSE; do
             test -f "$f"
           done
+          python3 -c "import glob, xml.etree.ElementTree as ET; files = sorted(glob.glob('android/**/*.xml', recursive=True)); assert files, 'No Android XML files found'; [ET.parse(f) for f in files]"

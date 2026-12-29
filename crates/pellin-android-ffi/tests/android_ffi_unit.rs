@@ -6,7 +6,7 @@ use pellin_android_ffi::resilience::{
     evaluate_health, evaluate_lifecycle_trigger, AndroidHealthInput, HealthLevel, LifecycleAction,
     LifecycleTrigger, TriggerContext,
 };
-use pellin_android_ffi::take_bridge::AndroidTakeBridge;
+use pellin_android_ffi::take_bridge::{AndroidTakeBridge, MIN_WAV_BYTES};
 use pellin_common::take_lifecycle::TakeStatus;
 
 fn unique_temp_dir(tag: &str) -> PathBuf {
@@ -22,12 +22,20 @@ fn unique_temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
+fn sample_valid_wav() -> Vec<u8> {
+    let mut wav = vec![0u8; 44];
+    wav[0..4].copy_from_slice(b"RIFF");
+    wav[8..12].copy_from_slice(b"WAVE");
+    wav.extend_from_slice(b"16khz-pcm-payload");
+    assert!(wav.len() >= MIN_WAV_BYTES);
+    wav
+}
+
 #[test]
 fn boot_and_update_triggers_start_special_use_fgs_when_ready() {
     let ready = TriggerContext {
         bubble_enabled: true,
         overlay_granted: true,
-        mic_granted: true,
         user_unlocked: true,
         foreground_service_running: false,
     };
@@ -48,6 +56,11 @@ fn boot_and_update_triggers_start_special_use_fgs_when_ready() {
         evaluate_lifecycle_trigger(LifecycleTrigger::TaskRemoved, &ready),
         LifecycleAction::ScheduleWorkManagerRevival
     );
+    // Once user is already unlocked, BOOT_COMPLETED is canonical; LockedBootCompleted is NoOp
+    assert_eq!(
+        evaluate_lifecycle_trigger(LifecycleTrigger::LockedBootCompleted, &ready),
+        LifecycleAction::NoOp
+    );
 
     // Direct boot before first unlock must defer until user unlocks credential-encrypted storage
     let locked = TriggerContext {
@@ -57,6 +70,10 @@ fn boot_and_update_triggers_start_special_use_fgs_when_ready() {
     assert_eq!(
         evaluate_lifecycle_trigger(LifecycleTrigger::LockedBootCompleted, &locked),
         LifecycleAction::WaitForUserUnlock
+    );
+    assert_eq!(
+        evaluate_lifecycle_trigger(LifecycleTrigger::BootCompleted, &locked),
+        LifecycleAction::NoOp
     );
 
     // Never start FGS if user disabled the floating bubble or revoked overlay permission
@@ -119,17 +136,21 @@ fn samsung_one_ui_health_check_flags_battery_exemption_and_sleeping_apps() {
 fn android_dictionary_bridge_enforces_sovereignty_and_fast_apply() {
     let dir = unique_temp_dir("dict");
     let path = dir.join("dictionary.json");
-    let mut bridge = AndroidDictionaryBridge::open(&path).expect("open dict bridge");
+    let mut bridge = AndroidDictionaryBridge::open(&path).expect("open missing dict bridge");
+
+    // Empty / whitespace spoken or written is rejected cleanly
+    assert!(bridge.stage_candidate("   ", "Pellin").is_err());
+    assert!(bridge.stage_candidate("pelen", "  ").is_err());
 
     // Stage -> never active until approved
     let id = bridge
-        .stage_candidate("pelen", "Pellin")
+        .stage_candidate(" pelen ", " Pellin ")
         .expect("stage candidate");
     assert_eq!(bridge.apply_text("open pelen now"), "open pelen now");
     assert_eq!(bridge.staged_count(), 1);
     assert_eq!(bridge.active_count(), 0);
 
-    // Approve -> active immediately & persisted atomically
+    // Approve -> prepare-then-swap active immediately & persisted atomically
     bridge.approve_staged(&id).expect("approve");
     assert_eq!(bridge.apply_text("open pelen now"), "open Pellin now");
     assert_eq!(bridge.active_count(), 1);
@@ -151,12 +172,20 @@ fn android_dictionary_bridge_enforces_sovereignty_and_fast_apply() {
 }
 
 #[test]
-fn android_take_bridge_persists_audio_atomically_and_recovers_orphans() {
+fn android_take_bridge_persists_audio_atomically_validates_wav_and_recovers_orphans() {
     let dir = unique_temp_dir("takes");
     let bridge = AndroidTakeBridge::open(&dir).expect("open take bridge");
 
+    // Reject empty or header-only (<= 44 byte) WAV before creating a Recording take
+    assert!(bridge.begin_and_commit_audio("short-take", b"").is_err());
+    assert!(bridge
+        .begin_and_commit_audio("header-only", &[0u8; 44])
+        .is_err());
+    let empty_snapshot = bridge.export_past_dictations_json().expect("empty json");
+    assert_eq!(empty_snapshot, "[]");
+
     let rec = bridge
-        .begin_and_commit_audio("android-take-1", b"RIFF-16khz-pcm")
+        .begin_and_commit_audio("android-take-1", &sample_valid_wav())
         .expect("commit audio");
     assert_eq!(rec.status, TakeStatus::PendingDecode);
 
@@ -166,9 +195,25 @@ fn android_take_bridge_persists_audio_atomically_and_recovers_orphans() {
     assert_eq!(recovered[0].take_id, "android-take-1");
     assert_eq!(recovered[0].status, TakeStatus::Orphaned);
 
+    // Also add a completed take and verify UI vocabulary strictly uses "Paste again" / "Try again"
+    let _ = bridge
+        .begin_and_commit_audio("android-take-2", &sample_valid_wav())
+        .expect("commit second audio");
+    let _ = bridge
+        .mark_delivered(
+            "android-take-2",
+            "hello world".to_string(),
+            "hello world".to_string(),
+        )
+        .expect("mark delivered");
+
     let snapshot_json = bridge.export_past_dictations_json().expect("export json");
     assert!(snapshot_json.contains("android-take-1"));
     assert!(snapshot_json.contains("Try again"));
+    assert!(snapshot_json.contains("android-take-2"));
+    assert!(snapshot_json.contains("Paste again"));
+    // UI action labels must never expose "Deliver"
+    assert!(!snapshot_json.contains("\"Deliver\""));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
