@@ -984,6 +984,7 @@ version = "0.3.0"
 dependencies = [
  "pellin-common",
  "pellin-core",
+ "pellin-ui",
 ]
 
 [[package]]
@@ -1030,6 +1031,16 @@ dependencies = [
  "rubato",
  "serde_json",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "pellin-ui"
+version = "0.3.0"
+dependencies = [
+ "pellin-common",
+ "pellin-core",
+ "serde",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

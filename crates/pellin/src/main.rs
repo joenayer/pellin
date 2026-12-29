@@ -41,6 +41,16 @@ fn main() {
         }
     }
 
+    if args.first().map(String::as_str) == Some("--ui-check") {
+        let backend = pellin_ui::platform::current_host_backend();
+        println!(
+            "ok backend={backend:?} webview={} capsule_logo={}",
+            backend.uses_webview(),
+            pellin_ui::vocab::CAPSULE_HAS_LOGO
+        );
+        return;
+    }
+
     println!(
         "pellin {} (single-binary supervisor; pass `{WORKER_FLAG}` for isolated decode worker)",
         env!("CARGO_PKG_VERSION")
