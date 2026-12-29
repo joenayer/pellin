@@ -3,12 +3,15 @@ package com.flowdictation.android
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
 import android.widget.TextView
+import androidx.core.widget.TextViewCompat
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.switchmaterial.SwitchMaterial
 
@@ -210,17 +213,50 @@ class SettingsTypingActivity : FlowActivity() {
                 allowDirectBatteryRequest = PellinBatteryHealth.allowsDirectBatteryRequest(BuildConfig.FLAVOR),
             ),
         )
+        val headlineRes = when (ui.headline) {
+            PellinReliabilityUiState.Headline.BATTERY_OPTIMIZATION_WARNING ->
+                R.string.battery_reliability_headline_warning
+            PellinReliabilityUiState.Headline.UNRESTRICTED_ACTIVE ->
+                R.string.battery_reliability_headline_unrestricted
+        }
+        val detailRes = when (ui.detail) {
+            PellinReliabilityUiState.Detail.NEEDS_UNRESTRICTED_ACTIVE ->
+                R.string.battery_reliability_detail_needs_unrestricted_active
+            PellinReliabilityUiState.Detail.NEEDS_UNRESTRICTED_INACTIVE ->
+                R.string.battery_reliability_detail_needs_unrestricted_inactive
+            PellinReliabilityUiState.Detail.READY_AUTO_START ->
+                R.string.battery_reliability_detail_ready_active
+            PellinReliabilityUiState.Detail.READY_WHEN_FLOATING_MIC_ON ->
+                R.string.battery_reliability_detail_ready_inactive
+        }
+        val actionRes = when (ui.action) {
+            PellinReliabilityUiState.Action.ALLOW_UNRESTRICTED ->
+                R.string.battery_reliability_action_allow
+            PellinReliabilityUiState.Action.OPEN_SETTINGS ->
+                R.string.battery_reliability_action_open
+            PellinReliabilityUiState.Action.BATTERY_SETTINGS ->
+                R.string.battery_reliability_action_manage
+        }
         findViewById<TextView>(R.id.battery_reliability_status).apply {
-            text = ui.statusHeadline
-            setCompoundDrawablesRelativeWithIntrinsicBounds(
+            text = getString(headlineRes, ui.appName)
+            TextViewCompat.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                this,
                 if (ui.needsAttention) R.drawable.wi_info else R.drawable.wi_check,
                 0,
                 0,
                 0,
             )
+            val inkColor = MaterialColors.getColor(this, R.attr.wrenInk)
+            TextViewCompat.setCompoundDrawableTintList(this, ColorStateList.valueOf(inkColor))
         }
-        findViewById<TextView>(R.id.battery_reliability_detail).text = ui.statusDetail
-        findViewById<Button>(R.id.battery_reliability_button).text = ui.actionLabel
+        findViewById<TextView>(R.id.battery_reliability_detail).text = getString(detailRes, ui.appName)
+        findViewById<TextView>(R.id.battery_reliability_samsung_checklist).apply {
+            visibility = if (ui.showSamsungChecklist) android.view.View.VISIBLE else android.view.View.GONE
+            if (ui.showSamsungChecklist) {
+                text = getString(R.string.battery_reliability_samsung_checklist, ui.appName)
+            }
+        }
+        findViewById<Button>(R.id.battery_reliability_button).setText(actionRes)
     }
 
     /** Applies an automatic-typing switch change: the in-app consent flag plus the bubble. */

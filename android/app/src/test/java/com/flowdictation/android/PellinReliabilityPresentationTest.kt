@@ -12,7 +12,7 @@ import org.junit.Test
 class PellinReliabilityPresentationTest {
 
     @Test
-    fun samsungPhoneWithoutExemptionFlagsAttentionAndChecklist() {
+    fun samsungGithubWithoutExemptionFlagsAttentionChecklistAndDirectAction() {
         val ui = PellinReliabilityPresentation.describe(
             PellinReliabilitySnapshot(
                 appName = "Pellin",
@@ -23,15 +23,35 @@ class PellinReliabilityPresentationTest {
                 allowDirectBatteryRequest = true,
             ),
         )
+        assertEquals("Pellin", ui.appName)
         assertTrue(ui.needsAttention)
         assertTrue(ui.showSamsungChecklist)
-        assertTrue(ui.statusHeadline.contains("Battery", ignoreCase = true))
-        assertTrue(ui.statusDetail.contains("Never auto sleeping apps", ignoreCase = true))
-        assertEquals("Allow unrestricted battery", ui.actionLabel)
+        assertEquals(PellinReliabilityUiState.Headline.BATTERY_OPTIMIZATION_WARNING, ui.headline)
+        assertEquals(PellinReliabilityUiState.Detail.NEEDS_UNRESTRICTED_ACTIVE, ui.detail)
+        assertEquals(PellinReliabilityUiState.Action.ALLOW_UNRESTRICTED, ui.action)
     }
 
     @Test
-    fun playFlavorUsesSettingsActionCopyWithoutDirectRequestClaim() {
+    fun nonSamsungGithubWithoutExemptionRequestsDirectExemptionWithoutSamsungChecklist() {
+        val ui = PellinReliabilityPresentation.describe(
+            PellinReliabilitySnapshot(
+                appName = "Pellin",
+                batteryExempt = false,
+                samsungOneUi = false,
+                overlayGranted = true,
+                bubbleEnabled = true,
+                allowDirectBatteryRequest = true,
+            ),
+        )
+        assertTrue(ui.needsAttention)
+        assertFalse(ui.showSamsungChecklist)
+        assertEquals(PellinReliabilityUiState.Headline.BATTERY_OPTIMIZATION_WARNING, ui.headline)
+        assertEquals(PellinReliabilityUiState.Detail.NEEDS_UNRESTRICTED_ACTIVE, ui.detail)
+        assertEquals(PellinReliabilityUiState.Action.ALLOW_UNRESTRICTED, ui.action)
+    }
+
+    @Test
+    fun playFlavorNonSamsungUsesSettingsActionWithoutDirectRequestClaim() {
         val ui = PellinReliabilityPresentation.describe(
             PellinReliabilitySnapshot(
                 appName = "Pellin",
@@ -44,11 +64,28 @@ class PellinReliabilityPresentationTest {
         )
         assertTrue(ui.needsAttention)
         assertFalse(ui.showSamsungChecklist)
-        assertEquals("Open battery settings", ui.actionLabel)
+        assertEquals(PellinReliabilityUiState.Action.OPEN_SETTINGS, ui.action)
     }
 
     @Test
-    fun exemptedNonSamsungDeviceReportsHealthyReadyState() {
+    fun playFlavorSamsungKeepsChecklistAndUsesSettingsAction() {
+        val ui = PellinReliabilityPresentation.describe(
+            PellinReliabilitySnapshot(
+                appName = "Pellin",
+                batteryExempt = false,
+                samsungOneUi = true,
+                overlayGranted = true,
+                bubbleEnabled = true,
+                allowDirectBatteryRequest = false,
+            ),
+        )
+        assertTrue(ui.needsAttention)
+        assertTrue(ui.showSamsungChecklist)
+        assertEquals(PellinReliabilityUiState.Action.OPEN_SETTINGS, ui.action)
+    }
+
+    @Test
+    fun exemptedActiveFloatingMicReportsHealthyReadyAutoStart() {
         val ui = PellinReliabilityPresentation.describe(
             PellinReliabilitySnapshot(
                 appName = "Pellin",
@@ -61,13 +98,13 @@ class PellinReliabilityPresentationTest {
         )
         assertFalse(ui.needsAttention)
         assertFalse(ui.showSamsungChecklist)
-        assertTrue(ui.statusHeadline.contains("Unrestricted", ignoreCase = true))
-        assertTrue(ui.statusDetail.contains("reboot", ignoreCase = true))
-        assertEquals("Battery settings", ui.actionLabel)
+        assertEquals(PellinReliabilityUiState.Headline.UNRESTRICTED_ACTIVE, ui.headline)
+        assertEquals(PellinReliabilityUiState.Detail.READY_AUTO_START, ui.detail)
+        assertEquals(PellinReliabilityUiState.Action.BATTERY_SETTINGS, ui.action)
     }
 
     @Test
-    fun exemptedSamsungDeviceKeepsNeverSleepingReminderWithoutWarning() {
+    fun exemptedSamsungDeviceKeepsNeverSleepingChecklistWithoutWarning() {
         val ui = PellinReliabilityPresentation.describe(
             PellinReliabilitySnapshot(
                 appName = "Pellin",
@@ -80,7 +117,78 @@ class PellinReliabilityPresentationTest {
         )
         assertFalse(ui.needsAttention)
         assertTrue(ui.showSamsungChecklist)
-        assertTrue(ui.statusDetail.contains("Never auto sleeping apps", ignoreCase = true))
+        assertEquals(PellinReliabilityUiState.Headline.UNRESTRICTED_ACTIVE, ui.headline)
+        assertEquals(PellinReliabilityUiState.Detail.READY_AUTO_START, ui.detail)
+        assertEquals(PellinReliabilityUiState.Action.BATTERY_SETTINGS, ui.action)
+    }
+
+    @Test
+    fun inactiveBubbleOrRevokedOverlayQualifiesAutoStartDetail() {
+        val bubbleOffExempt = PellinReliabilityPresentation.describe(
+            PellinReliabilitySnapshot(
+                appName = "Pellin",
+                batteryExempt = true,
+                samsungOneUi = false,
+                overlayGranted = true,
+                bubbleEnabled = false,
+                allowDirectBatteryRequest = true,
+            ),
+        )
+        assertEquals(PellinReliabilityUiState.Detail.READY_WHEN_FLOATING_MIC_ON, bubbleOffExempt.detail)
+
+        val overlayMissingExempt = PellinReliabilityPresentation.describe(
+            PellinReliabilitySnapshot(
+                appName = "Pellin",
+                batteryExempt = true,
+                samsungOneUi = true,
+                overlayGranted = false,
+                bubbleEnabled = true,
+                allowDirectBatteryRequest = false,
+            ),
+        )
+        assertEquals(PellinReliabilityUiState.Detail.READY_WHEN_FLOATING_MIC_ON, overlayMissingExempt.detail)
+        assertTrue(overlayMissingExempt.showSamsungChecklist)
+
+        val bubbleOffNotExempt = PellinReliabilityPresentation.describe(
+            PellinReliabilitySnapshot(
+                appName = "Pellin",
+                batteryExempt = false,
+                samsungOneUi = false,
+                overlayGranted = true,
+                bubbleEnabled = false,
+                allowDirectBatteryRequest = true,
+            ),
+        )
+        assertEquals(PellinReliabilityUiState.Detail.NEEDS_UNRESTRICTED_INACTIVE, bubbleOffNotExempt.detail)
+
+        val overlayMissingNotExempt = PellinReliabilityPresentation.describe(
+            PellinReliabilitySnapshot(
+                appName = "Pellin",
+                batteryExempt = false,
+                samsungOneUi = false,
+                overlayGranted = false,
+                bubbleEnabled = true,
+                allowDirectBatteryRequest = true,
+            ),
+        )
+        assertEquals(PellinReliabilityUiState.Detail.NEEDS_UNRESTRICTED_INACTIVE, overlayMissingNotExempt.detail)
+    }
+
+    @Test
+    fun blankOrWhitespaceAppNameFallsBackToBrandName() {
+        for (blank in listOf("", "   ")) {
+            val ui = PellinReliabilityPresentation.describe(
+                PellinReliabilitySnapshot(
+                    appName = blank,
+                    batteryExempt = true,
+                    samsungOneUi = false,
+                    overlayGranted = true,
+                    bubbleEnabled = true,
+                    allowDirectBatteryRequest = true,
+                ),
+            )
+            assertEquals(Brand.NAME, ui.appName)
+        }
     }
 
     @Test

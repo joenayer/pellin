@@ -13,51 +13,73 @@ data class PellinReliabilitySnapshot(
     val allowDirectBatteryRequest: Boolean,
 )
 
-/** Plain-language UI state for the Android background reliability card. */
+/**
+ * Semantic presentation state for the Android background reliability card.
+ * Mapped to localized `res/values/strings.xml` resources in [SettingsTypingActivity].
+ */
 data class PellinReliabilityUiState(
-    val statusHeadline: String,
-    val statusDetail: String,
-    val actionLabel: String,
+    val appName: String,
+    val headline: Headline,
+    val detail: Detail,
+    val action: Action,
     val needsAttention: Boolean,
     val showSamsungChecklist: Boolean,
-)
+) {
+    enum class Headline {
+        BATTERY_OPTIMIZATION_WARNING,
+        UNRESTRICTED_ACTIVE,
+    }
+
+    enum class Detail {
+        NEEDS_UNRESTRICTED_ACTIVE,
+        NEEDS_UNRESTRICTED_INACTIVE,
+        READY_AUTO_START,
+        READY_WHEN_FLOATING_MIC_ON,
+    }
+
+    enum class Action {
+        ALLOW_UNRESTRICTED,
+        OPEN_SETTINGS,
+        BATTERY_SETTINGS,
+    }
+}
 
 /**
- * Pure-Kotlin presentation model mirroring `pellin-android-ffi::resilience`
- * Samsung One UI / battery-exemption health guidance (ADR-005, Phase 2 Slice 6).
+ * Pure-Kotlin presentation model mirroring the battery-exemption and floating-microphone
+ * auto-start conditions from `pellin-android-ffi::resilience` (ADR-005, Phase 2 Slice 6).
  */
 object PellinReliabilityPresentation {
 
     fun describe(snapshot: PellinReliabilitySnapshot): PellinReliabilityUiState {
         val name = snapshot.appName.ifBlank { Brand.NAME }
+        val autoStartReady = snapshot.bubbleEnabled && snapshot.overlayGranted
         return if (!snapshot.batteryExempt) {
-            val action = if (snapshot.allowDirectBatteryRequest) {
-                "Allow unrestricted battery"
-            } else {
-                "Open battery settings"
-            }
-            val detail = if (snapshot.samsungOneUi) {
-                "On Samsung phones, set Battery to Unrestricted and add $name to Never auto sleeping apps so the floating mic stays alive after reboot."
-            } else {
-                "Allow unrestricted background battery so Android keeps the floating mic ready after reboot."
-            }
             PellinReliabilityUiState(
-                statusHeadline = "Battery optimization can stop $name",
-                statusDetail = detail,
-                actionLabel = action,
+                appName = name,
+                headline = PellinReliabilityUiState.Headline.BATTERY_OPTIMIZATION_WARNING,
+                detail = if (autoStartReady) {
+                    PellinReliabilityUiState.Detail.NEEDS_UNRESTRICTED_ACTIVE
+                } else {
+                    PellinReliabilityUiState.Detail.NEEDS_UNRESTRICTED_INACTIVE
+                },
+                action = if (snapshot.allowDirectBatteryRequest) {
+                    PellinReliabilityUiState.Action.ALLOW_UNRESTRICTED
+                } else {
+                    PellinReliabilityUiState.Action.OPEN_SETTINGS
+                },
                 needsAttention = true,
                 showSamsungChecklist = snapshot.samsungOneUi,
             )
         } else {
-            val detail = if (snapshot.samsungOneUi) {
-                "Auto-starts after reboot. On Samsung phones, also check Device care → Never auto sleeping apps if Android ever pauses it."
-            } else {
-                "Auto-starts after reboot and stays ready in the background."
-            }
             PellinReliabilityUiState(
-                statusHeadline = "Unrestricted battery active",
-                statusDetail = detail,
-                actionLabel = "Battery settings",
+                appName = name,
+                headline = PellinReliabilityUiState.Headline.UNRESTRICTED_ACTIVE,
+                detail = if (autoStartReady) {
+                    PellinReliabilityUiState.Detail.READY_AUTO_START
+                } else {
+                    PellinReliabilityUiState.Detail.READY_WHEN_FLOATING_MIC_ON
+                },
+                action = PellinReliabilityUiState.Action.BATTERY_SETTINGS,
                 needsAttention = false,
                 showSamsungChecklist = snapshot.samsungOneUi,
             )
