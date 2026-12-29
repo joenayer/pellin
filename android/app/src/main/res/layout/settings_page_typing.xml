@@ -44,6 +44,19 @@
 
         <com.google.android.material.button.MaterialButton android:id="@+id/app_permissions" style="@style/Wren.RowButton" android:layout_marginTop="4dp" android:text="Phone permissions" app:icon="@drawable/wi_lock" />
 
+        <LinearLayout android:id="@+id/battery_reliability_row" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:gravity="center_vertical" android:orientation="horizontal">
+
+            <TextView android:id="@+id/battery_reliability_title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:accessibilityHeading="true" android:text="@string/battery_reliability_title" android:textAppearance="@style/Wren.Group" />
+
+            <com.google.android.material.button.MaterialButton android:id="@+id/battery_reliability_info" style="@style/Wren.IconButton" android:layout_width="48dp" android:layout_height="48dp" android:contentDescription="About Keep running in background" app:icon="@drawable/wi_info" />
+        </LinearLayout>
+
+        <TextView android:id="@+id/battery_reliability_status" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:accessibilityLiveRegion="polite" android:drawablePadding="10dp" android:gravity="center_vertical" android:textAppearance="@style/Wren.Meta" app:drawableStartCompat="@drawable/wi_info" app:drawableTint="?attr/wrenInk" />
+
+        <TextView android:id="@+id/battery_reliability_detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textAppearance="@style/Wren.Meta" />
+
+        <com.google.android.material.button.MaterialButton android:id="@+id/battery_reliability_button" style="@style/Wren.Button.Secondary" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" />
+
         
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
 

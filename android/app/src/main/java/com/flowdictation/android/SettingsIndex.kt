@@ -41,6 +41,7 @@ internal object SettingsIndex {
         Entry("Floating microphone", "bubble floating microphone overlay appear on top switch turn on", SettingsTypingActivity::class.java),
         Entry("Per-app styles", "app styles whatsapp email formal casual per app", AppStylesActivity::class.java),
         Entry("Phone permissions", "permissions android app info microphone", SettingsTypingActivity::class.java),
+        Entry("Keep running in background", "battery unrestricted background reliability auto start reboot samsung sleeping apps", SettingsTypingActivity::class.java),
         Entry("Floating microphone appearance", "bubble colour transparency disc appearance", BubbleCustomizationActivity::class.java),
         Entry("Bubble size and hold", "bubble size touch hold behaviour controls", BubbleControlsActivity::class.java),
         Entry("Hide bubble in apps", "exclusions hide bubble apps blocklist", BubbleExclusionsActivity::class.java),

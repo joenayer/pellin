@@ -109,6 +109,11 @@ class SettingsTypingActivity : FlowActivity() {
         findViewById<Button>(R.id.app_permissions).setOnClickListener {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
         }
+        findViewById<Button>(R.id.battery_reliability_button).setOnClickListener {
+            if (!PellinBatteryHealth.launchBatteryExemption(this)) {
+                message(getString(R.string.battery_reliability_open_failed, getString(R.string.app_name)))
+            }
+        }
         findViewById<Button>(R.id.app_styles).setOnClickListener {
             startActivity(Intent(this, AppStylesActivity::class.java))
         }
@@ -130,6 +135,8 @@ class SettingsTypingActivity : FlowActivity() {
             getString(R.string.manual_clipboard_explanation))
         wire(R.id.app_styles_info, getString(R.string.app_styles_title),
             getString(R.string.app_styles_help))
+        wire(R.id.battery_reliability_info, getString(R.string.battery_reliability_title),
+            getString(R.string.battery_reliability_help, getString(R.string.app_name)))
     }
 
     /** The settings button's flow, shared with the switch's dead-service tap (F-04). */
@@ -189,6 +196,31 @@ class SettingsTypingActivity : FlowActivity() {
                 else -> R.string.automatic_typing_enable
             })
         }
+        refreshBatteryReliability(overlay)
+    }
+
+    private fun refreshBatteryReliability(overlayGranted: Boolean) {
+        val ui = PellinReliabilityPresentation.describe(
+            PellinReliabilitySnapshot(
+                appName = getString(R.string.app_name),
+                batteryExempt = PellinBatteryHealth.isIgnoringBatteryOptimizations(this),
+                samsungOneUi = PellinBatteryHealth.isSamsungOneUi(),
+                overlayGranted = overlayGranted,
+                bubbleEnabled = prefs.bubbleEnabled,
+                allowDirectBatteryRequest = PellinBatteryHealth.allowsDirectBatteryRequest(BuildConfig.FLAVOR),
+            ),
+        )
+        findViewById<TextView>(R.id.battery_reliability_status).apply {
+            text = ui.statusHeadline
+            setCompoundDrawablesRelativeWithIntrinsicBounds(
+                if (ui.needsAttention) R.drawable.wi_info else R.drawable.wi_check,
+                0,
+                0,
+                0,
+            )
+        }
+        findViewById<TextView>(R.id.battery_reliability_detail).text = ui.statusDetail
+        findViewById<Button>(R.id.battery_reliability_button).text = ui.actionLabel
     }
 
     /** Applies an automatic-typing switch change: the in-app consent flag plus the bubble. */
