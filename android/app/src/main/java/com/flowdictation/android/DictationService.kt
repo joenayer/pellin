@@ -1,5 +1,6 @@
 package com.flowdictation.android
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -375,11 +376,27 @@ class DictationService : Service(), DictationListener {
                 intent.getBooleanExtra(EXTRA_BUBBLE_ENABLED, false),
             )
             ACTION_AUTO_START_IDLE -> {
-                // ADR-005: boot/update/accessibility revival starts strictly in idle
-                // specialUse foreground mode (never microphone while idle).
-                foreground(getString(R.string.notif_ready, Brand.NAME), mic = false)
+                // ADR-005: boot/update/accessibility revival preserves any active recording/decode
+                // FGS type and notification, and only runs idle specialUse when truly IDLE.
+                val state = DictationEvents.state
+                val recording = state == DictState.RECORDING
+                val title = when (state) {
+                    DictState.RECORDING -> getString(R.string.notif_recording, Brand.NAME)
+                    DictState.PREPARING -> getString(R.string.notif_preparing)
+                    DictState.TRANSCRIBING -> getString(R.string.notif_working)
+                    DictState.DISCARDING -> getString(R.string.notif_discarding)
+                    DictState.IDLE -> getString(R.string.notif_ready, Brand.NAME)
+                }
+                foreground(title, mic = recording)
                 refreshBubble()
-                maybeStop()
+                if (state == DictState.IDLE) {
+                    if (!prefs.bubbleEnabled && !busy && !warming) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    } else {
+                        maybeStop()
+                    }
+                }
             }
             else -> {
                 // Process restart with a null intent: restore the bubble if
@@ -1339,21 +1356,31 @@ class DictationService : Service(), DictationListener {
     private fun foreground(text: String, mic: Boolean = false) {
         if (destroyed) return
         val notification = buildNotification(text)
-        if (Build.VERSION.SDK_INT >= 29) {
-            val type = if (mic) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            } else if (Build.VERSION.SDK_INT >= 34) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val type = if (mic) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                } else if (Build.VERSION.SDK_INT >= 34) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                } else {
+                    0
+                }
+                if (type == 0) {
+                    startForeground(NOTIF_ID, notification)
+                } else {
+                    startForeground(NOTIF_ID, notification, type)
+                }
             } else {
-                0
-            }
-            if (type == 0) {
                 startForeground(NOTIF_ID, notification)
-            } else {
-                startForeground(NOTIF_ID, notification, type)
             }
-        } else {
-            startForeground(NOTIF_ID, notification)
+        } catch (err: SecurityException) {
+            Log.w("DictationService", "startForeground denied by SecurityException (mic=$mic): ${err.message}")
+            stopSelf()
+        } catch (err: IllegalStateException) {
+            val fgsDenied = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                err is ForegroundServiceStartNotAllowedException
+            Log.w("DictationService", "startForeground blocked (fgsDenied=$fgsDenied, mic=$mic): ${err.message}")
+            stopSelf()
         }
     }
 
@@ -1449,7 +1476,7 @@ class DictationService : Service(), DictationListener {
         const val EXTRA_BUBBLE_ENABLED = "bubble_enabled"
 
         private const val NOTIF_ID = 1
-        private const val CHANNEL_ID = "flow_dictation"
+        internal const val CHANNEL_ID = "flow_dictation"
 
         /** Minimum utterance length (~0.3 s at 16 kHz). */
         private const val MIN_SAMPLES = 4800

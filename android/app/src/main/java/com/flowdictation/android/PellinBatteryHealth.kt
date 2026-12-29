@@ -35,29 +35,28 @@ object PellinBatteryHealth {
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
-    fun buildBatteryExemptionIntent(
+    /**
+     * Ordered Settings actions to attempt when requesting battery exemption.
+     * Pure helper for JVM unit testing without Android framework dependencies.
+     */
+    fun fallbackActionOrder(allowDirectRequestPermission: Boolean): List<String> = buildList {
+        if (allowDirectRequestPermission) {
+            add(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        }
+        add(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        add(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+    }
+
+    fun buildBatteryExemptionIntents(
         context: Context,
         allowDirectRequestPermission: Boolean = allowsDirectBatteryRequest(BuildConfig.FLAVOR),
-    ): Intent {
-        if (allowDirectRequestPermission) {
-            val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+    ): List<Intent> = fallbackActionOrder(allowDirectRequestPermission).map { action ->
+        Intent(action).apply {
+            if (action == Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS ||
+                action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+            ) {
                 data = Uri.parse("package:${context.packageName}")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (directIntent.resolveActivity(context.packageManager) != null) {
-                return directIntent
-            }
-        }
-
-        val settingsListIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        if (settingsListIntent.resolveActivity(context.packageManager) != null) {
-            return settingsListIntent
-        }
-
-        return Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.parse("package:${context.packageName}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
@@ -66,13 +65,14 @@ object PellinBatteryHealth {
         context: Context,
         allowDirectRequestPermission: Boolean = allowsDirectBatteryRequest(BuildConfig.FLAVOR),
     ): Boolean {
-        val intent = buildBatteryExemptionIntent(context, allowDirectRequestPermission)
-        return try {
-            context.startActivity(intent)
-            true
-        } catch (err: ActivityNotFoundException) {
-            Log.w(TAG, "Unable to launch battery settings activity: ${err.message}")
-            false
+        for (intent in buildBatteryExemptionIntents(context, allowDirectRequestPermission)) {
+            try {
+                context.startActivity(intent)
+                return true
+            } catch (err: ActivityNotFoundException) {
+                Log.w(TAG, "Battery settings action unavailable (${intent.action}): ${err.message}")
+            }
         }
+        return false
     }
 }

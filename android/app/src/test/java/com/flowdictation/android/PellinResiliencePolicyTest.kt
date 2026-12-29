@@ -1,5 +1,6 @@
 package com.flowdictation.android
 
+import android.provider.Settings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -44,39 +45,57 @@ class PellinResiliencePolicyTest {
     }
 
     @Test
-    fun lockedOrOptedOutOrMissingOverlayNeverStartsFgs() {
-        val locked = PellinTriggerContext(
-            bubbleEnabled = true,
+    fun fullMatrixRespectsOptOutMissingOverlayLockedAndAlreadyRunning() {
+        val allTriggers = PellinLifecycleTrigger.values().toList()
+
+        // Opted out: every trigger is strictly NO_OP.
+        val optedOut = PellinTriggerContext(
+            bubbleEnabled = false,
             overlayGranted = true,
-            userUnlocked = false,
+            userUnlocked = true,
             foregroundServiceRunning = false,
         )
-        assertEquals(
-            PellinLifecycleAction.WAIT_FOR_USER_UNLOCK,
-            PellinResiliencePolicy.evaluateTrigger(PellinLifecycleTrigger.LOCKED_BOOT_COMPLETED, locked),
-        )
-        assertEquals(
-            PellinLifecycleAction.NO_OP,
-            PellinResiliencePolicy.evaluateTrigger(PellinLifecycleTrigger.BOOT_COMPLETED, locked),
-        )
+        for (trigger in allTriggers) {
+            assertEquals("optedOut $trigger", PellinLifecycleAction.NO_OP, PellinResiliencePolicy.evaluateTrigger(trigger, optedOut))
+        }
 
-        val optedOut = locked.copy(userUnlocked = true, bubbleEnabled = false)
-        assertEquals(
-            PellinLifecycleAction.NO_OP,
-            PellinResiliencePolicy.evaluateTrigger(PellinLifecycleTrigger.BOOT_COMPLETED, optedOut),
-        )
+        // Missing overlay permission: every trigger is strictly NO_OP.
+        val noOverlay = optedOut.copy(bubbleEnabled = true, overlayGranted = false)
+        for (trigger in allTriggers) {
+            assertEquals("noOverlay $trigger", PellinLifecycleAction.NO_OP, PellinResiliencePolicy.evaluateTrigger(trigger, noOverlay))
+        }
 
-        val noOverlay = locked.copy(userUnlocked = true, overlayGranted = false)
-        assertEquals(
-            PellinLifecycleAction.NO_OP,
-            PellinResiliencePolicy.evaluateTrigger(PellinLifecycleTrigger.PACKAGE_REPLACED, noOverlay),
-        )
+        // Locked user: only LOCKED_BOOT_COMPLETED waits for unlock; all others NO_OP.
+        val locked = optedOut.copy(bubbleEnabled = true, userUnlocked = false)
+        for (trigger in allTriggers) {
+            val expected = if (trigger == PellinLifecycleTrigger.LOCKED_BOOT_COMPLETED) {
+                PellinLifecycleAction.WAIT_FOR_USER_UNLOCK
+            } else {
+                PellinLifecycleAction.NO_OP
+            }
+            assertEquals("locked $trigger", expected, PellinResiliencePolicy.evaluateTrigger(trigger, locked))
+        }
 
-        val alreadyRunning = locked.copy(userUnlocked = true, foregroundServiceRunning = true)
-        assertEquals(
-            PellinLifecycleAction.NO_OP,
-            PellinResiliencePolicy.evaluateTrigger(PellinLifecycleTrigger.ACCESSIBILITY_CONNECTED, alreadyRunning),
-        )
+        // Service already running: every trigger (including TASK_REMOVED & PACKAGE_REPLACED) is NO_OP
+        // so Recents swipes never burn WorkManager quota while START_STICKY is active.
+        val alreadyRunning = optedOut.copy(bubbleEnabled = true, foregroundServiceRunning = true)
+        for (trigger in allTriggers) {
+            assertEquals(
+                "alreadyRunning $trigger",
+                PellinLifecycleAction.NO_OP,
+                PellinResiliencePolicy.evaluateTrigger(trigger, alreadyRunning),
+            )
+        }
+    }
+
+    @Test
+    fun revivalWorkerRetryCapPreventsUnboundedLoop() {
+        assertTrue(PellinResiliencePolicy.shouldRetryRevival(0))
+        assertTrue(PellinResiliencePolicy.shouldRetryRevival(1))
+        assertTrue(PellinResiliencePolicy.shouldRetryRevival(2))
+        assertFalse(PellinResiliencePolicy.shouldRetryRevival(3))
+        assertFalse(PellinResiliencePolicy.shouldRetryRevival(10))
+        assertFalse(PellinResiliencePolicy.shouldRetryRevival(-1))
     }
 
     @Test
@@ -95,6 +114,22 @@ class PellinResiliencePolicyTest {
         assertTrue(PellinBatteryHealth.allowsDirectBatteryRequest("github"))
         assertFalse(PellinBatteryHealth.allowsDirectBatteryRequest("play"))
         assertFalse(PellinBatteryHealth.allowsDirectBatteryRequest(""))
+
+        assertEquals(
+            listOf(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            ),
+            PellinBatteryHealth.fallbackActionOrder(allowDirectRequestPermission = true),
+        )
+        assertEquals(
+            listOf(
+                Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            ),
+            PellinBatteryHealth.fallbackActionOrder(allowDirectRequestPermission = false),
+        )
     }
 
     @Test
@@ -105,5 +140,6 @@ class PellinResiliencePolicyTest {
             "com.flowdictation.android.AUTO_START_IDLE",
             DictationService.ACTION_AUTO_START_IDLE,
         )
+        assertEquals("flow_dictation", DictationService.CHANNEL_ID)
     }
 }

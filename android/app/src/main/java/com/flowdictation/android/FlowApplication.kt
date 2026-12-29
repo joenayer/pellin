@@ -12,7 +12,11 @@ import android.app.Application
 class FlowApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        WrenScheme.applyToApplication(this)
+        // ADR-005: never read credential-encrypted Prefs if the process starts before
+        // the user unlocks storage; default theme applies until unlock.
+        if (PellinServiceReviver.isUserUnlockedFailClosed(this)) {
+            WrenScheme.applyToApplication(this)
+        }
         // The app lock counts background time from the moment every
         // screen has stopped; that stamp is kept from process start.
         AppLockState.install()

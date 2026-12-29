@@ -215,5 +215,22 @@ fn android_take_bridge_persists_audio_atomically_validates_wav_and_recovers_orph
     // UI action labels must never expose "Deliver"
     assert!(!snapshot_json.contains("\"Deliver\""));
 
+    // Blank delivered take must have action_label == null (no empty "Paste again" button),
+    // and export_past_dictations_json must remain deterministically ordered.
+    let _ = bridge
+        .begin_and_commit_audio("android-take-3", &sample_valid_wav())
+        .expect("commit third audio");
+    let _ = bridge
+        .mark_delivered("android-take-3", "   ".to_string(), "   ".to_string())
+        .expect("mark blank delivered");
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&bridge.export_past_dictations_json().expect("export")).unwrap();
+    assert_eq!(rows.len(), 3);
+    let blank_row = rows
+        .iter()
+        .find(|r| r["take_id"] == "android-take-3")
+        .expect("blank take present");
+    assert!(blank_row["action_label"].is_null());
+
     let _ = std::fs::remove_dir_all(&dir);
 }

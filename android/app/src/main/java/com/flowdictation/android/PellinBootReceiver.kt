@@ -5,15 +5,17 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * Auto-starts [DictationService] in `specialUse` foreground mode after device boot,
- * first unlock, or APK update (ADR-005). Never starts `microphone` FGS on boot.
+ * Auto-starts [DictationService] in `specialUse` foreground mode after device boot
+ * (once user storage is unlocked) or APK update (ADR-005). Never starts `microphone` FGS on boot.
+ *
+ * `BOOT_COMPLETED` is intentionally the sole post-unlock boot trigger so credential-encrypted
+ * preferences are never touched during Direct Boot.
  */
 class PellinBootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val trigger = when (intent?.action) {
             Intent.ACTION_BOOT_COMPLETED -> PellinLifecycleTrigger.BOOT_COMPLETED
-            Intent.ACTION_LOCKED_BOOT_COMPLETED -> PellinLifecycleTrigger.LOCKED_BOOT_COMPLETED
             Intent.ACTION_MY_PACKAGE_REPLACED -> PellinLifecycleTrigger.PACKAGE_REPLACED
             else -> return
         }
