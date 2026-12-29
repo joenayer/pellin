@@ -505,6 +505,12 @@ impl LiveDictionary {
         Ok(())
     }
 
+    /// Atomically swaps a pre-compiled dictionary snapshot into the live handle without
+    /// any fallible work (used for prepare-then-swap transactional persistence).
+    pub fn swap_compiled(&self, compiled: CompiledDictionary) {
+        self.inner.store(Arc::new(compiled));
+    }
+
     /// Applies the currently loaded dictionary to `text`.
     #[must_use]
     pub fn apply(&self, text: &str) -> String {

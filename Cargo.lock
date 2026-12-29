@@ -988,6 +988,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pellin-android-ffi"
+version = "0.3.0"
+dependencies = [
+ "pellin-common",
+ "pellin-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pellin-common"
 version = "0.1.0"
 dependencies = [

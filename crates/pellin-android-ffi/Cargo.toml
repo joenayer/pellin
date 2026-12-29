@@ -1,0 +1,18 @@
+[package]
+name = "pellin-android-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared Rust FFI core and Android 14-16 / One UI always-alive resilience policy for Pellin Android (ADR-005)."
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+pellin-common = { path = "../pellin-common" }
+pellin-core = { path = "../pellin-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

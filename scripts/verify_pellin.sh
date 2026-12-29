@@ -11,13 +11,15 @@ echo "==> [2/5] Running Clippy on Linux-buildable core crates (-D warnings)..."
 cargo clippy -p pellin-common --all-targets -- -D warnings
 cargo clippy -p pellin-core --test dictionary_unit --bin dict_corpus_check -- -D warnings
 cargo clippy -p pellin-ui --all-targets -- -D warnings
+cargo clippy -p pellin-android-ffi --all-targets -- -D warnings
 cargo clippy -p pellin --all-targets -- -D warnings
 
-echo "==> [3/5] Running unit & integration tests (pellin-common + pellin-core + pellin-ui + pellin)..."
+echo "==> [3/5] Running unit & integration tests (pellin-common + pellin-core + pellin-ui + pellin-android-ffi + pellin)..."
 cargo test -p pellin-common
 cargo test -p pellin-core --lib
 cargo test -p pellin-core --test dictionary_unit
 cargo test -p pellin-ui
+cargo test -p pellin-android-ffi
 cargo test -p pellin
 
 echo "==> [4/5] Floor guard (no #[allow(...)], no #[ignore], no todo!/unimplemented! in src/ or tests/)..."
@@ -44,5 +46,11 @@ for req in README.md CONSTRAINTS.md AGENTS.md CHANGELOG.md LICENSE; do
     exit 1
   fi
 done
+python3 -c "import glob, sys, xml.etree.ElementTree as ET
+files = sorted(glob.glob('android/**/*.xml', recursive=True))
+assert files, 'No Android XML files found under android/'
+for f in files:
+    ET.parse(f)
+"
 
 echo "ALL PELLIN GATES PASSED."

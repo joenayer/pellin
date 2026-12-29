@@ -4,6 +4,7 @@ members = [
     "crates/pellin-core",
     "crates/pellin-common",
     "crates/pellin-ui",
+    "crates/pellin-android-ffi",
     "crates/pellin-engine",
     "crates/pellin-companion",
     "crates/pellin",
