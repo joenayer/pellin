@@ -5,12 +5,13 @@
 //! mid-decode worker crash (such as Windows `0xc0000374`) promotes the take to
 //! `Orphaned` instead of silently losing the recording.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -281,6 +282,56 @@ fn validate_take_id(take_id: &str) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Serializes `value` as pretty JSON (with trailing newline) and writes it atomically
+/// to `path` via an exclusive sibling temp file + `sync_all` + rename.
+pub fn write_atomic_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let mut payload = serde_json::to_vec_pretty(value)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    payload.push(b'\n');
+    write_atomic_exclusive(path, &payload)
+}
+
+/// Opens `path` once, verifies it is a regular file within `max_bytes`, reads at most
+/// `max_bytes + 1` bytes (TOCTOU-safe), and deserializes JSON into `T`.
+pub fn read_bounded_json<T: DeserializeOwned>(path: &Path, max_bytes: usize) -> io::Result<T> {
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("path is not a regular file: {}", path.display()),
+        ));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "json file exceeds maximum size ({max_bytes} bytes): {}",
+                path.display()
+            ),
+        ));
+    }
+    let cap = usize::try_from(meta.len()).unwrap_or(0).min(max_bytes);
+    let mut buf = Vec::with_capacity(cap);
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "json file exceeds maximum size ({max_bytes} bytes): {}",
+                path.display()
+            ),
+        ));
+    }
+    serde_json::from_slice(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 /// Atomically writes `bytes` to `path` via an exclusive sibling temp file + `sync_all` + rename.

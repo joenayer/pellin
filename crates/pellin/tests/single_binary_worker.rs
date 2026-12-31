@@ -214,3 +214,96 @@ fn real_worker_validates_wav_and_reports_missing_model_files_while_staying_alive
     worker.shutdown().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+struct VecPasteSink(Vec<String>);
+
+impl pellin_ui::pipeline::PasteSink for VecPasteSink {
+    fn paste(&mut self, text: &str) -> std::io::Result<()> {
+        self.0.push(text.to_string());
+        Ok(())
+    }
+}
+
+#[test]
+fn dictation_pipeline_end_to_end_with_real_self_spawned_worker() {
+    use std::sync::Arc;
+
+    use pellin_ui::app::AppViewModel;
+    use pellin_ui::pipeline::{
+        CapturedAudio, DictationOutcome, DictationPipeline, SupervisorDecodeExecutor,
+    };
+    use pellin_ui::platform::HeadlessSurfaceAdapter;
+    use pellin_ui::sheets::{AsrEngineChoice, SettingsModel};
+
+    let dir = unique_temp_dir("pipeline-e2e");
+    let takes_dir = dir.join("takes");
+    let dict_path = dir.join("dictionary.json");
+    let settings_path = dir.join("settings.json");
+
+    let live_dict = Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).unwrap());
+    let mut app = AppViewModel::new(&dict_path, Arc::clone(&live_dict)).unwrap();
+    let staged_id = app
+        .my_words_mut()
+        .stage_candidate("pellin", "Pellin", false, true)
+        .unwrap();
+    app.my_words_mut().approve_staged(&staged_id).unwrap();
+
+    // Persist and reload settings with Cohere engine selected.
+    app.settings_mut()
+        .set_engine(AsrEngineChoice::CohereTranscribe2Nano);
+    app.settings().save_atomic(&settings_path).unwrap();
+    let reloaded_settings = SettingsModel::load_or_default(&settings_path).unwrap();
+    assert_eq!(
+        reloaded_settings.engine,
+        AsrEngineChoice::CohereTranscribe2Nano
+    );
+    assert!(reloaded_settings.verbatim_first());
+
+    let store_for_pipeline = TakeStore::new(&takes_dir).unwrap();
+    let store_for_supervisor = TakeStore::new(&takes_dir).unwrap();
+
+    let mut sup = Supervisor::new(
+        store_for_supervisor,
+        pellin_bin(),
+        vec![
+            "--test-mock-decode-text".to_string(),
+            "hello pellin desktop".to_string(),
+        ],
+        1,
+    );
+
+    let mut pipeline = DictationPipeline::new(app, store_for_pipeline, live_dict);
+    let mut adapter = HeadlessSurfaceAdapter::default();
+    let mut paster = VecPasteSink(Vec::new());
+    let mut decoder = SupervisorDecodeExecutor::new(&mut sup);
+
+    let samples = vec![800_i16; 320];
+    let outcome = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "e2e-take-1",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: false,
+            },
+            &mut decoder,
+            &mut paster,
+            &mut adapter,
+        )
+        .unwrap();
+
+    assert_eq!(
+        outcome,
+        DictationOutcome::Pasted {
+            take_id: "e2e-take-1".to_string(),
+            raw_text: "hello pellin desktop".to_string(),
+            delivered_text: "hello Pellin desktop".to_string(),
+            cleanup_eligible: false,
+        }
+    );
+    assert_eq!(paster.0, vec!["hello Pellin desktop".to_string()]);
+    assert_eq!(pipeline.app().past_dictations().rows().len(), 1);
+
+    sup.shutdown_worker().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

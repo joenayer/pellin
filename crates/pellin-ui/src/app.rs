@@ -78,6 +78,11 @@ impl AppViewModel {
         self.active_sheet
     }
 
+    /// Refreshes `Past dictations` from `take_store` without changing `active_sheet`.
+    pub fn refresh_past_dictations(&mut self, take_store: &TakeStore) -> io::Result<()> {
+        self.past_dictations.refresh(take_store)
+    }
+
     /// Opens a native sheet, refreshing `Past dictations` from `take_store` when selected.
     pub fn open_sheet(&mut self, sheet: ActiveSheet, take_store: &TakeStore) -> io::Result<()> {
         if sheet == ActiveSheet::PastDictations {
