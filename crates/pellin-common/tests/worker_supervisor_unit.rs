@@ -2,7 +2,7 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pellin_common::take_lifecycle::{TakeStatus, TakeStore};
+use pellin_common::take_lifecycle::{PruneReport, TakeRetentionPolicy, TakeStatus, TakeStore};
 use pellin_common::worker_ipc::{
     read_frame, write_frame, WorkerRequest, WorkerResponse, MAX_FRAME_BYTES, PROTOCOL_VERSION,
     WORKER_FLAG,
@@ -137,6 +137,170 @@ fn take_lifecycle_persists_audio_atomically_and_recovers_orphans_on_startup() {
     let remaining = store.list_orphaned().unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].take_id, "take-rec-with-wav");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn take_store_delete_and_prune_protect_active_and_orphaned_takes() {
+    let dir = unique_temp_dir("retention");
+    let store = TakeStore::new(&dir).unwrap();
+
+    // Build deterministic WAV payloads of known size (200 bytes each).
+    let mut wav_200 = vec![0u8; 200];
+    wav_200[0..4].copy_from_slice(b"RIFF");
+    wav_200[8..12].copy_from_slice(b"WAVE");
+
+    // 1) Active takes: Recording and PendingDecode must NEVER be deleted or pruned.
+    store.begin_recording("take-active-rec").unwrap();
+    store.begin_recording("take-active-pending").unwrap();
+    store.commit_audio("take-active-pending", &wav_200).unwrap();
+
+    // 2) Orphaned take: must be protected by prune_takes, but allowed on explicit delete_take.
+    store.begin_recording("take-orphan-keep").unwrap();
+    store.commit_audio("take-orphan-keep", &wav_200).unwrap();
+    store
+        .mark_orphaned("take-orphan-keep", "worker crashed".to_string())
+        .unwrap();
+
+    // 3) Create 3 Delivered takes and 2 Failed takes with strictly ordered timestamps.
+    for (id, ts) in [
+        ("take-deliv-1", 1_700_000_001_000_u64),
+        ("take-deliv-2", 1_700_000_002_000_u64),
+        ("take-deliv-3", 1_700_000_003_000_u64),
+    ] {
+        store.begin_recording(id).unwrap();
+        store.commit_audio(id, &wav_200).unwrap();
+        store
+            .mark_delivered(id, "hello".to_string(), "hello".to_string())
+            .unwrap();
+        let meta_path = dir.join(format!("{id}.json"));
+        let mut val: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+        val["created_unix_ms"] = serde_json::json!(ts);
+        std::fs::write(&meta_path, serde_json::to_vec_pretty(&val).unwrap()).unwrap();
+    }
+
+    for (id, ts) in [
+        ("take-fail-1", 1_700_000_001_500_u64),
+        ("take-fail-2", 1_700_000_002_500_u64),
+    ] {
+        store.begin_recording(id).unwrap();
+        store.commit_audio(id, &wav_200).unwrap();
+        store.mark_failed(id, "decode failed".to_string()).unwrap();
+        let meta_path = dir.join(format!("{id}.json"));
+        let mut val: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+        val["created_unix_ms"] = serde_json::json!(ts);
+        std::fs::write(&meta_path, serde_json::to_vec_pretty(&val).unwrap()).unwrap();
+    }
+
+    // Active takes cannot be explicitly deleted.
+    assert_eq!(
+        store.delete_take("take-active-rec").unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        store.delete_take("take-active-pending").unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        store.delete_take("does-not-exist").unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+
+    // Count-cap prune: keep max 2 delivered and max 1 failed; no byte cap yet.
+    let report: PruneReport = store
+        .prune_takes(TakeRetentionPolicy {
+            max_delivered: 2,
+            max_failed: 1,
+            max_total_wav_bytes: None,
+        })
+        .unwrap();
+    assert_eq!(report.preserved_orphaned, 1);
+    assert_eq!(report.preserved_active, 2);
+    assert_eq!(report.deleted_take_ids.len(), 2);
+    assert!(report
+        .deleted_take_ids
+        .contains(&"take-deliv-1".to_string()));
+    assert!(report.deleted_take_ids.contains(&"take-fail-1".to_string()));
+    assert!(report.reclaimed_bytes >= 400);
+    assert!(!dir.join("take-deliv-1.wav").exists());
+    assert!(!dir.join("take-deliv-1.json").exists());
+    assert!(!dir.join("take-fail-1.wav").exists());
+
+    // Byte-cap prune: remaining WAVs = active-pending(200) + orphan(200) + fail-2(200) + deliv-2(200) + deliv-3(200) = 1000.
+    // Cap at 600 bytes -> must evict fail-2 first, then deliv-2 (oldest delivered), leaving deliv-3 + orphan + active-pending (600 bytes).
+    let byte_report = store
+        .prune_takes(TakeRetentionPolicy {
+            max_delivered: 10,
+            max_failed: 10,
+            max_total_wav_bytes: Some(600),
+        })
+        .unwrap();
+    assert_eq!(
+        byte_report.deleted_take_ids,
+        vec!["take-fail-2".to_string(), "take-deliv-2".to_string()]
+    );
+    assert_eq!(byte_report.preserved_orphaned, 1);
+    assert_eq!(byte_report.preserved_active, 2);
+    assert!(store.load_record("take-deliv-3").is_ok());
+    assert!(store.load_record("take-orphan-keep").is_ok());
+
+    // Even a 0-byte cap must NEVER evict Orphaned or Active takes (only evicts remaining deliv-3).
+    let zero_cap_report = store
+        .prune_takes(TakeRetentionPolicy {
+            max_delivered: 10,
+            max_failed: 10,
+            max_total_wav_bytes: Some(0),
+        })
+        .unwrap();
+    assert_eq!(
+        zero_cap_report.deleted_take_ids,
+        vec!["take-deliv-3".to_string()]
+    );
+    assert!(store.load_record("take-orphan-keep").is_ok());
+    assert!(store.load_record("take-active-rec").is_ok());
+    assert!(store.load_record("take-active-pending").is_ok());
+
+    // Explicit delete_take on an orphaned take succeeds even if its WAV was already removed.
+    std::fs::remove_file(dir.join("take-orphan-keep.wav")).unwrap();
+    let reclaimed = store.delete_take("take-orphan-keep").unwrap();
+    assert!(reclaimed > 0);
+    assert!(!dir.join("take-orphan-keep.json").exists());
+
+    // Partial TakeRetentionPolicy JSON inherits defaults via #[serde(default)].
+    let partial: TakeRetentionPolicy = serde_json::from_str(r#"{"max_delivered": 12}"#).unwrap();
+    assert_eq!(partial.max_delivered, 12);
+    assert_eq!(
+        partial.max_failed,
+        TakeRetentionPolicy::default().max_failed
+    );
+    assert_eq!(
+        partial.max_total_wav_bytes,
+        TakeRetentionPolicy::default().max_total_wav_bytes
+    );
+
+    // A renamed .json whose filename stem mismatches rec.take_id is skipped by list_all().
+    let bogus = serde_json::json!({
+        "take_id": "take-active-rec",
+        "created_unix_ms": 1_700_000_000_000_u64,
+        "wav_path": dir.join("take-active-rec.wav"),
+        "status": "failed",
+        "raw_text": null,
+        "delivered_text": null,
+        "attempts": 0,
+        "last_error": "copied file"
+    });
+    std::fs::write(
+        dir.join("renamed-copy.json"),
+        serde_json::to_vec_pretty(&bogus).unwrap(),
+    )
+    .unwrap();
+    let all = store.list_all().unwrap();
+    assert!(all
+        .iter()
+        .all(|r| r.last_error.as_deref() != Some("copied file")));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

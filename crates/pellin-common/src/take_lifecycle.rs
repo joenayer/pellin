@@ -22,6 +22,54 @@ pub const MIN_WAV_BYTES: usize = 45;
 /// Upper bound for a persisted take metadata JSON file (1 MiB).
 pub const MAX_TAKE_METADATA_BYTES: usize = 1024 * 1024;
 
+/// Default maximum number of `Delivered` takes kept in `Past dictations` for `Paste again`.
+pub const DEFAULT_MAX_DELIVERED_TAKES: usize = 50;
+
+/// Default maximum number of `Failed` takes retained for diagnostics.
+pub const DEFAULT_MAX_FAILED_TAKES: usize = 20;
+
+/// Default total WAV storage budget (256 MiB) before oldest `Failed`/`Delivered` takes are pruned.
+pub const DEFAULT_MAX_TOTAL_WAV_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Bounded retention policy for supervisor-owned takes (Desktop & Android parity).
+///
+/// Active (`Recording`, `PendingDecode`) and unrecovered (`Orphaned`) takes are
+/// **never** pruned automatically, even when `max_total_wav_bytes` is exceeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TakeRetentionPolicy {
+    /// Maximum number of newest `Delivered` takes to retain.
+    pub max_delivered: usize,
+    /// Maximum number of newest `Failed` takes to retain.
+    pub max_failed: usize,
+    /// Optional total WAV byte budget across all takes; oldest `Failed` then oldest
+    /// `Delivered` takes are evicted until within budget.
+    pub max_total_wav_bytes: Option<u64>,
+}
+
+impl Default for TakeRetentionPolicy {
+    fn default() -> Self {
+        Self {
+            max_delivered: DEFAULT_MAX_DELIVERED_TAKES,
+            max_failed: DEFAULT_MAX_FAILED_TAKES,
+            max_total_wav_bytes: Some(DEFAULT_MAX_TOTAL_WAV_BYTES),
+        }
+    }
+}
+
+/// Summary returned by [`TakeStore::prune_takes`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PruneReport {
+    /// IDs of takes removed from disk.
+    pub deleted_take_ids: Vec<String>,
+    /// Total bytes reclaimed across removed `.wav` and `.json` files.
+    pub reclaimed_bytes: u64,
+    /// Count of `Orphaned` takes preserved for user `Try again`.
+    pub preserved_orphaned: usize,
+    /// Count of active (`Recording` + `PendingDecode`) takes preserved.
+    pub preserved_active: usize,
+}
+
 /// Returns `true` when `path` is a regular file meeting `MIN_WAV_BYTES`.
 #[must_use]
 pub fn has_valid_wav(path: &Path) -> bool {
@@ -228,9 +276,165 @@ impl TakeStore {
             .collect())
     }
 
+    /// Safely deletes a single `Delivered`, `Orphaned`, or `Failed` take (both `.wav` and `.json`),
+    /// returning total reclaimed bytes. Refuses to delete active (`Recording` or `PendingDecode`)
+    /// takes with `InvalidInput` and returns `NotFound` when `take_id` does not exist.
+    pub fn delete_take(&self, take_id: &str) -> io::Result<u64> {
+        validate_take_id(take_id)?;
+        let rec = self.load_record(take_id)?;
+        if matches!(
+            rec.status,
+            TakeStatus::Recording | TakeStatus::PendingDecode
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "cannot delete active take {take_id:?} in {:?} state",
+                    rec.status
+                ),
+            ));
+        }
+
+        let wav_path = self.wav_path(take_id);
+        let meta_path = self.meta_path(take_id);
+        let mut reclaimed = 0u64;
+
+        // Remove metadata `.json` BEFORE `.wav` so a mid-delete error never leaves a
+        // dangling `.json` record pointing at missing audio.
+        let meta_len = fs::symlink_metadata(&meta_path)
+            .ok()
+            .filter(|m| m.file_type().is_file())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        fs::remove_file(&meta_path)?;
+        reclaimed = reclaimed.saturating_add(meta_len);
+
+        match fs::symlink_metadata(&wav_path) {
+            Ok(meta) => {
+                let len = if meta.file_type().is_file() {
+                    meta.len()
+                } else {
+                    0
+                };
+                match fs::remove_file(&wav_path) {
+                    Ok(()) => reclaimed = reclaimed.saturating_add(len),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+
+        Ok(reclaimed)
+    }
+
+    /// Enforces `policy` by pruning excess or over-budget `Failed` and `Delivered` takes
+    /// (oldest first, `Failed` before `Delivered` when enforcing `max_total_wav_bytes`),
+    /// while unconditionally preserving all `Recording`, `PendingDecode`, and `Orphaned` takes.
+    ///
+    /// Note: During Phase B (`max_total_wav_bytes`), oldest `Failed`/`Delivered` records are
+    /// evicted in chronological order even if their WAV is already absent (0 bytes) as
+    /// intentional hygiene for stale metadata. Concurrent deletions (`NotFound`) or takes
+    /// that transition to active mid-sweep (`InvalidInput`) are skipped cleanly without
+    /// aborting the sweep.
+    pub fn prune_takes(&self, policy: TakeRetentionPolicy) -> io::Result<PruneReport> {
+        let records = self.list_all()?;
+        let mut preserved_orphaned = 0usize;
+        let mut preserved_active = 0usize;
+        let mut protected_wav_bytes = 0u64;
+        let mut delivered: Vec<(String, u64)> = Vec::new();
+        let mut failed: Vec<(String, u64)> = Vec::new();
+
+        for rec in records {
+            let wav_bytes = fs::symlink_metadata(self.wav_path(&rec.take_id))
+                .ok()
+                .filter(|m| m.file_type().is_file())
+                .map(|m| m.len())
+                .unwrap_or(0);
+            match rec.status {
+                TakeStatus::Orphaned => {
+                    preserved_orphaned += 1;
+                    protected_wav_bytes = protected_wav_bytes.saturating_add(wav_bytes);
+                }
+                TakeStatus::Recording | TakeStatus::PendingDecode => {
+                    preserved_active += 1;
+                    protected_wav_bytes = protected_wav_bytes.saturating_add(wav_bytes);
+                }
+                TakeStatus::Delivered => delivered.push((rec.take_id, wav_bytes)),
+                TakeStatus::Failed => failed.push((rec.take_id, wav_bytes)),
+            }
+        }
+
+        let mut to_delete: Vec<String> = Vec::new();
+
+        // Phase A: count caps (lists are already ordered newest-first).
+        if failed.len() > policy.max_failed {
+            for (id, _) in failed.drain(policy.max_failed..) {
+                to_delete.push(id);
+            }
+        }
+        if delivered.len() > policy.max_delivered {
+            for (id, _) in delivered.drain(policy.max_delivered..) {
+                to_delete.push(id);
+            }
+        }
+
+        // Phase B: optional total WAV byte cap — evict oldest Failed first, then oldest Delivered.
+        if let Some(max_bytes) = policy.max_total_wav_bytes {
+            let failed_bytes = failed
+                .iter()
+                .map(|(_, b)| *b)
+                .fold(0u64, u64::saturating_add);
+            let delivered_bytes = delivered
+                .iter()
+                .map(|(_, b)| *b)
+                .fold(0u64, u64::saturating_add);
+            let mut total_wav_bytes = protected_wav_bytes
+                .saturating_add(failed_bytes)
+                .saturating_add(delivered_bytes);
+            while total_wav_bytes > max_bytes {
+                if let Some((id, bytes)) = failed.pop() {
+                    total_wav_bytes = total_wav_bytes.saturating_sub(bytes);
+                    to_delete.push(id);
+                } else if let Some((id, bytes)) = delivered.pop() {
+                    total_wav_bytes = total_wav_bytes.saturating_sub(bytes);
+                    to_delete.push(id);
+                } else {
+                    break;
+                }
+            }
+        }
+
+        let mut deleted_take_ids = Vec::with_capacity(to_delete.len());
+        let mut reclaimed_bytes = 0u64;
+        for id in to_delete {
+            match self.delete_take(&id) {
+                Ok(freed) => {
+                    reclaimed_bytes = reclaimed_bytes.saturating_add(freed);
+                    deleted_take_ids.push(id);
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+                    preserved_active += 1;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        Ok(PruneReport {
+            deleted_take_ids,
+            reclaimed_bytes,
+            preserved_orphaned,
+            preserved_active,
+        })
+    }
+
     /// Lists all valid takes in the store, newest first (tie-broken by `take_id` descending).
-    /// Corrupted JSON files are logged to `stderr` and skipped so a single bad file
-    /// never blocks recovery of healthy takes.
+    /// Corrupted JSON files or files whose filename stem does not match `rec.take_id` are
+    /// logged to `stderr` and skipped so a single bad/renamed file never blocks recovery
+    /// or misdirects pruning.
     pub fn list_all(&self) -> io::Result<Vec<TakeRecord>> {
         let mut out = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
@@ -246,8 +450,16 @@ impl TakeStore {
             {
                 continue;
             }
+            let stem = path.file_stem().and_then(|s| s.to_str());
             match read_bounded_json::<TakeRecord>(&path, MAX_TAKE_METADATA_BYTES) {
-                Ok(rec) => out.push(rec),
+                Ok(rec) if stem == Some(rec.take_id.as_str()) => out.push(rec),
+                Ok(rec) => {
+                    eprintln!(
+                        "WARN: skipping take metadata {} with mismatched take_id {:?}",
+                        path.display(),
+                        rec.take_id
+                    );
+                }
                 Err(err) => {
                     eprintln!(
                         "WARN: skipping corrupt take metadata {}: {err}",

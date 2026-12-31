@@ -10,7 +10,9 @@ use std::io;
 use std::sync::Arc;
 
 use pellin_common::supervisor::Supervisor;
-use pellin_common::take_lifecycle::{has_valid_wav, TakeRecord, TakeStatus, TakeStore};
+use pellin_common::take_lifecycle::{
+    has_valid_wav, PruneReport, TakeRecord, TakeRetentionPolicy, TakeStatus, TakeStore,
+};
 use pellin_core::dictionary::LiveDictionary;
 use pellin_core::postprocess::{postprocess_transcript, PostprocessOptions};
 use pellin_core::target_app::TargetAppContext;
@@ -278,6 +280,37 @@ impl DictationPipeline {
     ) -> io::Result<DictationOutcome> {
         let opts = PostprocessOptions::for_target_app(self.app.settings().cleanup_opt_in, target);
         self.retry_take(take_id, opts.target_is_ai_app, decoder, paster, adapter)
+    }
+
+    /// Safely deletes a single non-active take from disk, clears any stale
+    /// `RecoverableFailure` capsule referencing it, and refreshes `Past dictations`.
+    pub fn delete_take(
+        &mut self,
+        take_id: &str,
+        adapter: &mut dyn NativeSurfaceAdapter,
+    ) -> io::Result<u64> {
+        let reclaimed = self.take_store.delete_take(take_id)?;
+        self.app.capsule_mut().dismiss_if_take(take_id);
+        self.app.refresh_past_dictations(&self.take_store)?;
+        self.app.sync_surface(adapter)?;
+        Ok(reclaimed)
+    }
+
+    /// Prunes excess or over-budget `Failed`/`Delivered` takes while preserving all active
+    /// and `Orphaned` takes, clears any stale capsule referencing a pruned take, and
+    /// refreshes `Past dictations`.
+    pub fn prune_takes(
+        &mut self,
+        policy: TakeRetentionPolicy,
+        adapter: &mut dyn NativeSurfaceAdapter,
+    ) -> io::Result<PruneReport> {
+        let report = self.take_store.prune_takes(policy)?;
+        for id in &report.deleted_take_ids {
+            self.app.capsule_mut().dismiss_if_take(id);
+        }
+        self.app.refresh_past_dictations(&self.take_store)?;
+        self.app.sync_surface(adapter)?;
+        Ok(report)
     }
 
     /// Pastes a previously decoded take again without invoking the ASR worker.

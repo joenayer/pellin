@@ -10,7 +10,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-pub use pellin_common::take_lifecycle::MIN_WAV_BYTES;
+pub use pellin_common::take_lifecycle::{PruneReport, TakeRetentionPolicy, MIN_WAV_BYTES};
 use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
 use pellin_core::decode::SAMPLE_RATE;
 use pellin_core::postprocess::{postprocess_transcript, PostprocessOptions};
@@ -375,6 +375,47 @@ impl AndroidTakeBridge {
 
         serde_json::to_string(&rows)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
+    /// Safely deletes a single non-active take (`Delivered`, `Orphaned`, or `Failed`),
+    /// returning total reclaimed bytes. Refuses active takes (`Recording`/`PendingDecode`).
+    pub fn delete_take(&self, take_id: &str) -> io::Result<u64> {
+        let _guard = self.lock_ops();
+        self.store.delete_take(take_id)
+    }
+
+    /// Enforces bounded retention while unconditionally preserving active and `Orphaned` takes.
+    pub fn prune_takes(&self, policy: TakeRetentionPolicy) -> io::Result<PruneReport> {
+        let _guard = self.lock_ops();
+        self.store.prune_takes(policy)
+    }
+
+    /// Runs [`Self::prune_takes`] and serializes the resulting [`PruneReport`] as JSON
+    /// for Android Kotlin/JNI callers.
+    pub fn prune_takes_json(&self, policy: TakeRetentionPolicy) -> io::Result<String> {
+        let report = self.prune_takes(policy)?;
+        serde_json::to_string(&report)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
+    /// Runs [`Self::prune_takes_json`] with [`TakeRetentionPolicy::default`] for zero-arg JNI calls.
+    pub fn prune_takes_default_json(&self) -> io::Result<String> {
+        self.prune_takes_json(TakeRetentionPolicy::default())
+    }
+
+    /// Deserializes a full or partial JSON [`TakeRetentionPolicy`] (inheriting defaults for
+    /// omitted fields via `#[serde(default)]`), runs [`Self::prune_takes`], and returns the
+    /// JSON-serialized [`PruneReport`] for Android Kotlin/JNI callers.
+    pub fn prune_takes_from_policy_json(&self, policy_json: &str) -> io::Result<String> {
+        if policy_json.len() > pellin_common::take_lifecycle::MAX_TAKE_METADATA_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "policy_json exceeds maximum allowed size",
+            ));
+        }
+        let policy: TakeRetentionPolicy = serde_json::from_str(policy_json)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+        self.prune_takes_json(policy)
     }
 }
 

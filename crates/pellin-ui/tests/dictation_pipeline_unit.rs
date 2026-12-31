@@ -792,6 +792,87 @@ fn pipeline_runs_cleanup_opt_in_for_non_ai_app_and_blocks_in_ai_app() {
         }
     );
 
+    // Paired standard-app retry_take_for_target_app enables cleanup symmetrically.
+    let mut decoder_orph_std = RecordingDecoder::fail("transient worker crash");
+    let mut paster_orph_std = RecordingPaster::default();
+    let _ = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "take-retry-std-1",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: false,
+            },
+            &mut decoder_orph_std,
+            &mut paster_orph_std,
+            &mut adapter,
+        )
+        .expect("orphan take for standard retry");
+    let mut decoder_retry_std = RecordingDecoder::succeed("um ship ship pell in");
+    let retry_std_target = pellin_core::target_app::TargetAppContext::desktop(
+        Some(r"C:\Windows\System32\notepad.exe"),
+        Some("notes.txt - Notepad"),
+    );
+    let retry_std_out = pipeline
+        .retry_take_for_target_app(
+            "take-retry-std-1",
+            &retry_std_target,
+            &mut decoder_retry_std,
+            &mut paster_orph_std,
+            &mut adapter,
+        )
+        .expect("retry take into standard app");
+    assert_eq!(
+        retry_std_out,
+        DictationOutcome::Pasted {
+            take_id: "take-retry-std-1".to_string(),
+            raw_text: "um ship ship pell in".to_string(),
+            delivered_text: "Ship Pellin.".to_string(),
+            cleanup_eligible: true,
+        }
+    );
+
+    // Direct retry_take missing-WAV branch must render NonRecoverableFailure ("Couldn't complete" + Dismiss).
+    let mut decoder_orph_missing = RecordingDecoder::fail("transient crash before wav loss");
+    let _ = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "take-retry-missing-wav",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: false,
+            },
+            &mut decoder_orph_missing,
+            &mut paster_orph_std,
+            &mut adapter,
+        )
+        .expect("orphan take before removing wav");
+    fs::remove_file(dir.join("takes").join("take-retry-missing-wav.wav"))
+        .expect("remove wav for direct retry_take test");
+    let retry_missing_out = pipeline
+        .retry_take(
+            "take-retry-missing-wav",
+            false,
+            &mut decoder_retry_std,
+            &mut paster_orph_std,
+            &mut adapter,
+        )
+        .expect("retry_take with missing wav");
+    assert!(matches!(
+        retry_missing_out,
+        DictationOutcome::DecodeFailed {
+            ref take_id,
+            status: TakeStatus::Failed,
+            ..
+        } if take_id == "take-retry-missing-wav"
+    ));
+    let retry_missing_spec = pipeline.app().capsule().render_spec();
+    assert_eq!(retry_missing_spec.primary_label, "Couldn't complete");
+    assert_eq!(
+        retry_missing_spec.secondary_action,
+        Some(pellin_ui::capsule::CapsuleAction::Dismiss)
+    );
+
     // TargetAppContext desktop classification blocks cleanup for browser AI tab and cleans Notepad.
     let ai_target = pellin_core::target_app::TargetAppContext::desktop(
         Some("chrome.exe"),
@@ -839,6 +920,61 @@ fn pipeline_runs_cleanup_opt_in_for_non_ai_app_and_blocks_in_ai_app() {
             delivered_text: "Ship Pellin.".to_string(),
             cleanup_eligible: true,
         }
+    );
+
+    // Desktop retention: prune_takes & delete_take refresh Past dictations cleanly.
+    let pre_prune_count = pipeline.app().past_dictations().rows().len();
+    let prune_report = pipeline
+        .prune_takes(
+            pellin_common::take_lifecycle::TakeRetentionPolicy {
+                max_delivered: 2,
+                max_failed: 1,
+                max_total_wav_bytes: None,
+            },
+            &mut adapter,
+        )
+        .expect("prune takes");
+    assert!(!prune_report.deleted_take_ids.is_empty());
+    assert!(pipeline.app().past_dictations().rows().len() < pre_prune_count);
+
+    let deleted_bytes = pipeline
+        .delete_take("take-target-std", &mut adapter)
+        .expect("delete delivered take");
+    assert!(deleted_bytes > 0);
+    assert!(pipeline
+        .app()
+        .past_dictations()
+        .rows()
+        .iter()
+        .all(|r| r.take_id != "take-target-std"));
+
+    // Deleting an orphaned take currently displayed in CapsulePhase::RecoverableFailure
+    // must dismiss the capsule back to Hidden so no dead TryAgain action remains.
+    let mut decoder_fail_del = RecordingDecoder::fail("transient crash before delete");
+    let _ = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "take-delete-while-capsule-open",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: false,
+            },
+            &mut decoder_fail_del,
+            &mut paster_target_std,
+            &mut adapter,
+        )
+        .expect("create orphaned take in capsule");
+    assert!(matches!(
+        pipeline.app().capsule().phase(),
+        pellin_ui::capsule::CapsulePhase::RecoverableFailure { take_id, .. }
+            if take_id == "take-delete-while-capsule-open"
+    ));
+    let _ = pipeline
+        .delete_take("take-delete-while-capsule-open", &mut adapter)
+        .expect("delete orphaned take shown in capsule");
+    assert_eq!(
+        pipeline.app().capsule().phase(),
+        &pellin_ui::capsule::CapsulePhase::Hidden
     );
 
     let _ = fs::remove_dir_all(&dir);
