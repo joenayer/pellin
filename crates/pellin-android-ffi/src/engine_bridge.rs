@@ -1,0 +1,274 @@
+//! Shared ASR engine selection, pack availability, and ADR-004 settings persistence
+//! bridge for Pellin Android (ADR-004, ADR-005).
+//!
+//! Keeps Android 100% in sync with desktop `SettingsModel`:
+//! - Selectable offline engines (`parakeet-v2` default, `cohere-2-nano` high-accuracy).
+//! - Atomic, bounded `settings.json` persistence (64 KiB cap, TOCTOU-safe reads).
+//! - Non-negotiable ADR-004 invariants (`verbatim_first = true`, `attached_numbers_only = true`,
+//!   zero cleanup inside AI apps even when `cleanup_opt_in = true`).
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use pellin_common::take_lifecycle::{read_bounded_json, write_atomic_json};
+use pellin_core::decode::Engine;
+use serde::{Deserialize, Serialize};
+
+/// Upper bound for persisted Android `settings.json` reads (64 KiB).
+pub const MAX_ANDROID_SETTINGS_BYTES: usize = 64 * 1024;
+
+/// Selectable offline ASR engine exposed in Pellin Android `Settings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AndroidEngineChoice {
+    #[default]
+    #[serde(rename = "parakeet-v2")]
+    ParakeetV2,
+    #[serde(rename = "cohere-2-nano")]
+    CohereTranscribe2Nano,
+}
+
+impl AndroidEngineChoice {
+    /// All selectable engines in display order.
+    pub const ALL: &'static [AndroidEngineChoice] = &[
+        AndroidEngineChoice::ParakeetV2,
+        AndroidEngineChoice::CohereTranscribe2Nano,
+    ];
+
+    /// Canonical config identifier persisted in `settings.json`.
+    #[must_use]
+    pub fn config_id(self) -> &'static str {
+        match self {
+            AndroidEngineChoice::ParakeetV2 => "parakeet-v2",
+            AndroidEngineChoice::CohereTranscribe2Nano => "cohere-2-nano",
+        }
+    }
+
+    /// Human-readable engine label for the `Settings` sheet.
+    #[must_use]
+    pub fn display_name(self) -> &'static str {
+        match self {
+            AndroidEngineChoice::ParakeetV2 => "Parakeet TDT v2 (Default)",
+            AndroidEngineChoice::CohereTranscribe2Nano => {
+                "Cohere Transcribe 2 Nano (High Accuracy)"
+            }
+        }
+    }
+
+    /// Maps the Android engine choice to the canonical `pellin_core::decode::Engine`.
+    #[must_use]
+    pub fn to_core_engine(self) -> Engine {
+        match self {
+            AndroidEngineChoice::ParakeetV2 => Engine::ParakeetV2,
+            AndroidEngineChoice::CohereTranscribe2Nano => Engine::CohereTranscribe2Nano,
+        }
+    }
+
+    /// Maps a canonical `pellin_core::decode::Engine` back to the Android choice,
+    /// returning `None` for engines not exposed in Settings (e.g. `ParakeetV3`).
+    #[must_use]
+    pub fn from_core_engine(engine: Engine) -> Option<Self> {
+        match engine {
+            Engine::ParakeetV2 => Some(AndroidEngineChoice::ParakeetV2),
+            Engine::CohereTranscribe2Nano => Some(AndroidEngineChoice::CohereTranscribe2Nano),
+            Engine::ParakeetV3 => None,
+        }
+    }
+
+    /// Strictly parses an engine identifier from JNI/Kotlin callers.
+    /// Rejects unknown IDs with `InvalidInput` instead of silently falling back.
+    pub fn parse_config_id(raw: &str) -> io::Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "parakeet-v2" | "parakeet_v2" => Ok(AndroidEngineChoice::ParakeetV2),
+            "cohere-2-nano"
+            | "cohere-transcribe-2.0-nano"
+            | "cohere-transcribe-2.0-nano-int8"
+            | "cohere_transcribe_2_nano" => Ok(AndroidEngineChoice::CohereTranscribe2Nano),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown android engine id: {raw:?}"),
+            )),
+        }
+    }
+}
+
+/// Persisted Android settings with non-negotiable ADR-004 invariants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AndroidSettings {
+    /// Selectable offline ASR engine; defaults to Parakeet TDT v2.
+    #[serde(default)]
+    pub engine: AndroidEngineChoice,
+    /// Optional cleanup toggle; defaults to `false` and is always ignored in AI apps.
+    #[serde(default)]
+    pub cleanup_opt_in: bool,
+    /// Verbatim first, always (non-negotiable ADR-004 invariant).
+    #[serde(skip, default = "default_true")]
+    verbatim_first: bool,
+    /// Attached numbers only (`"five dollars"` -> `"$5"`); prose numbers stay words.
+    #[serde(skip, default = "default_true")]
+    attached_numbers_only: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AndroidSettings {
+    fn default() -> Self {
+        Self {
+            engine: AndroidEngineChoice::ParakeetV2,
+            cleanup_opt_in: false,
+            verbatim_first: true,
+            attached_numbers_only: true,
+        }
+    }
+}
+
+impl AndroidSettings {
+    /// Standing invariant (ADR-004): dictation is always verbatim first.
+    #[must_use]
+    pub fn verbatim_first(&self) -> bool {
+        self.verbatim_first
+    }
+
+    /// Standing invariant (ADR-004): attached numbers only; plain prose numbers stay words.
+    #[must_use]
+    pub fn attached_numbers_only(&self) -> bool {
+        self.attached_numbers_only
+    }
+
+    /// Returns whether optional cleanup should run for the active target app.
+    ///
+    /// Standing invariant (ADR-004): dictation into AI apps ALWAYS receives zero cleanup.
+    #[must_use]
+    pub fn effective_cleanup(&self, target_is_ai_app: bool) -> bool {
+        if target_is_ai_app {
+            return false;
+        }
+        self.cleanup_opt_in
+    }
+
+    fn normalize_invariants(&mut self) {
+        self.verbatim_first = true;
+        self.attached_numbers_only = true;
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct AndroidSettingsExport {
+    engine: AndroidEngineChoice,
+    cleanup_opt_in: bool,
+    verbatim_first: bool,
+    attached_numbers_only: bool,
+}
+
+/// Transactional Android settings bridge backed by an atomic JSON file.
+pub struct AndroidSettingsBridge {
+    path: PathBuf,
+    settings: AndroidSettings,
+}
+
+impl AndroidSettingsBridge {
+    /// Opens an existing `settings.json` or initializes defaults when `path` does not exist.
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        let mut settings =
+            match read_bounded_json::<AndroidSettings>(&path, MAX_ANDROID_SETTINGS_BYTES) {
+                Ok(loaded) => loaded,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => AndroidSettings::default(),
+                Err(err) => return Err(err),
+            };
+        settings.normalize_invariants();
+        Ok(Self { path, settings })
+    }
+
+    /// Returns the active settings snapshot.
+    #[must_use]
+    pub fn settings(&self) -> &AndroidSettings {
+        &self.settings
+    }
+
+    /// Persists a new ASR engine choice atomically before updating in-memory state.
+    pub fn set_engine(&mut self, engine: AndroidEngineChoice) -> io::Result<()> {
+        let mut next = self.settings.clone();
+        next.engine = engine;
+        next.normalize_invariants();
+        write_atomic_json(&self.path, &next)?;
+        self.settings = next;
+        Ok(())
+    }
+
+    /// Strictly parses `engine_id` and persists it atomically.
+    pub fn set_engine_by_id(&mut self, engine_id: &str) -> io::Result<AndroidEngineChoice> {
+        let choice = AndroidEngineChoice::parse_config_id(engine_id)?;
+        self.set_engine(choice)?;
+        Ok(choice)
+    }
+
+    /// Persists the optional cleanup toggle atomically before updating in-memory state.
+    pub fn set_cleanup_opt_in(&mut self, enabled: bool) -> io::Result<()> {
+        let mut next = self.settings.clone();
+        next.cleanup_opt_in = enabled;
+        next.normalize_invariants();
+        write_atomic_json(&self.path, &next)?;
+        self.settings = next;
+        Ok(())
+    }
+
+    /// Returns whether optional cleanup should run for the active target app (ADR-004).
+    #[must_use]
+    pub fn effective_cleanup(&self, target_is_ai_app: bool) -> bool {
+        self.settings.effective_cleanup(target_is_ai_app)
+    }
+
+    /// Exports the current settings (including enforced ADR-004 flags) as JSON for Android UI.
+    pub fn export_settings_json(&self) -> io::Result<String> {
+        let dto = AndroidSettingsExport {
+            engine: self.settings.engine,
+            cleanup_opt_in: self.settings.cleanup_opt_in,
+            verbatim_first: self.settings.verbatim_first(),
+            attached_numbers_only: self.settings.attached_numbers_only(),
+        };
+        serde_json::to_string(&dto)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+}
+
+/// On-disk model pack status row exported to Pellin Android's `Settings` screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AndroidEngineStatus {
+    pub config_id: &'static str,
+    pub display_name: &'static str,
+    pub model_dir_name: &'static str,
+    pub installed: bool,
+    pub missing_files: Vec<&'static str>,
+    pub supports_hotwords: bool,
+    pub max_chunk_seconds: Option<u32>,
+}
+
+/// Inspects `models_dir` and returns live pack availability for all selectable Android engines.
+#[must_use]
+pub fn list_engine_availability(models_dir: &Path) -> Vec<AndroidEngineStatus> {
+    AndroidEngineChoice::ALL
+        .iter()
+        .map(|&choice| {
+            let core_engine = choice.to_core_engine();
+            let avail = core_engine.check_availability(models_dir);
+            AndroidEngineStatus {
+                config_id: choice.config_id(),
+                display_name: choice.display_name(),
+                model_dir_name: core_engine.model_dir_name(),
+                installed: avail.installed,
+                missing_files: avail.missing_files,
+                supports_hotwords: core_engine.supports_hotwords(),
+                max_chunk_seconds: core_engine.max_chunk_seconds(),
+            }
+        })
+        .collect()
+}
+
+/// Serializes live engine pack availability as JSON for Android's `Settings` sheet.
+pub fn list_engine_availability_json(models_dir: &Path) -> io::Result<String> {
+    let statuses = list_engine_availability(models_dir);
+    serde_json::to_string(&statuses)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+}

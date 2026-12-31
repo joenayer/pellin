@@ -5,5 +5,6 @@
 //! health policy so Android and desktop stay 100% in sync.
 
 pub mod dictionary_bridge;
+pub mod engine_bridge;
 pub mod resilience;
 pub mod take_bridge;
