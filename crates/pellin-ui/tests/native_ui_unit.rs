@@ -386,4 +386,28 @@ fn settings_engine_selection_defaults_to_parakeet_and_switches_to_cohere() {
         AsrEngineChoice::CohereTranscribe2Nano.display_name(),
         "Cohere Transcribe 2 Nano (High Accuracy)"
     );
+
+    // Serde wire names must match Config.engine (`config_id()`).
+    use serde::de::value::{Error as SerdeValError, StrDeserializer};
+    use serde::Deserialize;
+
+    let parakeet = AsrEngineChoice::deserialize(StrDeserializer::<SerdeValError>::new(
+        AsrEngineChoice::ParakeetV2.config_id(),
+    ))
+    .expect("deserialize parakeet-v2");
+    assert_eq!(parakeet, AsrEngineChoice::ParakeetV2);
+
+    let cohere = AsrEngineChoice::deserialize(StrDeserializer::<SerdeValError>::new(
+        AsrEngineChoice::CohereTranscribe2Nano.config_id(),
+    ))
+    .expect("deserialize cohere-2-nano");
+    assert_eq!(cohere, AsrEngineChoice::CohereTranscribe2Nano);
+
+    assert!(
+        AsrEngineChoice::deserialize(StrDeserializer::<SerdeValError>::new(
+            "cohere-transcribe2-nano"
+        ))
+        .is_err(),
+        "stale kebab-case name must be rejected"
+    );
 }

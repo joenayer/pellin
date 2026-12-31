@@ -290,10 +290,11 @@ impl MyWordsModel {
 
 /// Selectable desktop ASR engine exposed by the Settings sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum AsrEngineChoice {
     #[default]
+    #[serde(rename = "parakeet-v2")]
     ParakeetV2,
+    #[serde(rename = "cohere-2-nano")]
     CohereTranscribe2Nano,
 }
 

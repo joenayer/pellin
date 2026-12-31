@@ -712,20 +712,16 @@ mod engine_config_tests {
     use super::Config;
 
     #[test]
-    fn config_defaults_and_legacy_json_keep_parakeet_v2_and_verbatim() {
+    fn config_defaults_and_legacy_json_keep_parakeet_v2() {
         let def = Config::default();
         assert_eq!(def.engine, "parakeet-v2");
-        assert_eq!(def.cohere_transcript_mode, "verbatim");
 
         let legacy: Config = serde_json::from_str(r#"{"models_dir":"models","hotkey":"Alt+S"}"#)
             .expect("legacy config json");
         assert_eq!(legacy.engine, "parakeet-v2");
-        assert_eq!(legacy.cohere_transcript_mode, "verbatim");
 
         let cohere: Config =
-            serde_json::from_str(r#"{"engine":"cohere-2-nano","cohere_transcript_mode":"clean"}"#)
-                .expect("cohere config json");
+            serde_json::from_str(r#"{"engine":"cohere-2-nano"}"#).expect("cohere config json");
         assert_eq!(cohere.engine, "cohere-2-nano");
-        assert_eq!(cohere.cohere_transcript_mode, "clean");
     }
 }

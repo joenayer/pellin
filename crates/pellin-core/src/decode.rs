@@ -639,7 +639,7 @@ mod tests {
     #[test]
     fn split_quiet_chunks_handles_degenerate_and_nan_inputs_without_looping() {
         // Empty slice
-        assert_eq!(split_quiet_chunks(&[], 16_000, 32), vec![&[][..]]);
+        assert_eq!(split_quiet_chunks(&[], 16_000, 32), vec![&[] as &[f32]]);
         // Degenerate max_n == 1 (sample_rate=0, max_seconds=0) must terminate and cover all samples.
         let tiny = [0.1f32, 0.2, 0.3];
         let chunks = split_quiet_chunks(&tiny, 0, 0);

@@ -1683,12 +1683,13 @@ mod engine_app {
     }
 
     /// Hash of everything `load_recognizer` consumes beyond
-    /// corrections.txt — the pack toggle, the pack file, the
-    /// scores file — so watch_files can respawn the load when
-    /// any of it moves, over the same path a dictionary edit
-    /// travels.
+    /// corrections.txt — the selected engine, the pack toggle,
+    /// the pack file, the scores file — so watch_files can
+    /// respawn the load when any of it moves, over the same path
+    /// a dictionary edit travels.
     fn pack_hash(cfg: &Config) -> u64 {
         let mut bytes = vec![cfg.ai_pack_enabled as u8];
+        bytes.extend(selected_engine(cfg).config_id().as_bytes());
         if cfg.ai_pack_enabled {
             bytes.extend(std::fs::read(exe_dir().join(PACK_FILE)).unwrap_or_default());
         }
