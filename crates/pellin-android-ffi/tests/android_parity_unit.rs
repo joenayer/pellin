@@ -558,3 +558,81 @@ fn take_bridge_postprocess_parity_fallback_strings_and_missing_wav_blank_branch(
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn take_bridge_delete_and_prune_parity_with_json_report() {
+    let dir = temp_dir("take_bridge_retention");
+    let bridge = AndroidTakeBridge::open(&dir).expect("open take bridge");
+    let dict = AndroidDictionaryBridge::open(dir.join("dictionary.json")).expect("open dict");
+    let samples = vec![1_000_i16; 160];
+
+    // 1) Active PendingDecode take must refuse delete_take.
+    bridge
+        .commit_pcm16_mono_audio("take_android_active", SAMPLE_RATE, &samples)
+        .expect("commit active take");
+    assert_eq!(
+        bridge
+            .delete_take("take_android_active")
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+
+    // 2) Orphaned take must be preserved by prune_takes.
+    bridge
+        .commit_pcm16_mono_audio("take_android_orphan", SAMPLE_RATE, &samples)
+        .expect("commit orphan take");
+    let store = pellin_common::take_lifecycle::TakeStore::new(&dir).expect("open store");
+    store
+        .mark_orphaned("take_android_orphan", "killed by One UI".to_string())
+        .expect("mark orphan");
+
+    // 3) Create 3 Delivered takes with ordered timestamps.
+    for (id, ts) in [
+        ("take_android_d1", 1_700_000_001_000_u64),
+        ("take_android_d2", 1_700_000_002_000_u64),
+        ("take_android_d3", 1_700_000_003_000_u64),
+    ] {
+        bridge
+            .commit_pcm16_mono_audio(id, SAMPLE_RATE, &samples)
+            .expect("commit delivered take");
+        bridge
+            .complete_take_with_dictionary(id, "hello world", &dict)
+            .expect("complete take");
+        let meta_path = dir.join(format!("{id}.json"));
+        let mut val: serde_json::Value =
+            serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        val["created_unix_ms"] = serde_json::json!(ts);
+        fs::write(&meta_path, serde_json::to_vec_pretty(&val).unwrap()).unwrap();
+    }
+
+    // Prune keeping at most 1 delivered take via JNI-friendly partial JSON policy helper.
+    let report_json = bridge
+        .prune_takes_from_policy_json(r#"{"max_delivered": 1}"#)
+        .expect("prune takes from partial policy json");
+    let report: pellin_android_ffi::take_bridge::PruneReport =
+        serde_json::from_str(&report_json).expect("deserialize prune report");
+    assert_eq!(report.preserved_orphaned, 1);
+    assert_eq!(report.preserved_active, 1);
+    assert_eq!(
+        report.deleted_take_ids,
+        vec!["take_android_d2".to_string(), "take_android_d1".to_string()]
+    );
+    assert!(report.reclaimed_bytes > 0);
+
+    // Zero-arg default policy helper succeeds cleanly and preserves remaining takes.
+    let default_json = bridge
+        .prune_takes_default_json()
+        .expect("prune takes default json");
+    let default_report: pellin_android_ffi::take_bridge::PruneReport =
+        serde_json::from_str(&default_json).expect("deserialize default report");
+    assert!(default_report.deleted_take_ids.is_empty());
+
+    // Explicit delete_take on newest delivered take succeeds.
+    let freed = bridge
+        .delete_take("take_android_d3")
+        .expect("delete delivered take");
+    assert!(freed > 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}

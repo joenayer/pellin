@@ -118,6 +118,22 @@ impl CapsuleModel {
         self.phase = CapsulePhase::Hidden;
     }
 
+    /// Hides the floating capsule if it is currently showing a `RecoverableFailure`
+    /// for `take_id`, preventing a dead `Try again` action after take deletion/pruning.
+    pub fn dismiss_if_take(&mut self, take_id: &str) -> bool {
+        let matches_take = matches!(
+            &self.phase,
+            CapsulePhase::RecoverableFailure {
+                take_id: active_id,
+                ..
+            } if active_id == take_id
+        );
+        if matches_take {
+            self.dismiss();
+        }
+        matches_take
+    }
+
     /// Produces the immutable render specification for the OS surface adapter.
     pub fn render_spec(&self) -> CapsuleRenderSpec {
         match &self.phase {
