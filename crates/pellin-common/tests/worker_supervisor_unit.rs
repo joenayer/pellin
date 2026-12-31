@@ -304,3 +304,63 @@ fn take_store_delete_and_prune_protect_active_and_orphaned_takes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn take_store_storage_stats_counts_statuses_and_regular_file_bytes() {
+    let dir = unique_temp_dir("take_storage_stats");
+    let store = TakeStore::new(&dir).unwrap();
+
+    // Empty store reports all zeroes.
+    let empty = store.storage_stats().unwrap();
+    assert_eq!(empty.total_takes, 0);
+    assert_eq!(empty.delivered_takes, 0);
+    assert_eq!(empty.orphaned_takes, 0);
+    assert_eq!(empty.failed_takes, 0);
+    assert_eq!(empty.active_takes, 0);
+    assert_eq!(empty.total_wav_bytes, 0);
+    assert_eq!(empty.total_meta_bytes, 0);
+    assert_eq!(empty.total_bytes(), 0);
+
+    // 1 active (Recording, no WAV yet), 1 active (PendingDecode, 200 B WAV),
+    // 1 Orphaned (300 B WAV), 1 Failed (150 B WAV), 2 Delivered (250 B + 0 B missing WAV).
+    store.begin_recording("s-active-rec").unwrap();
+    let wav = vec![0xABu8; 200];
+    store.begin_recording("s-active-pending").unwrap();
+    store.commit_audio("s-active-pending", &wav).unwrap();
+
+    store.begin_recording("s-orphan").unwrap();
+    store.commit_audio("s-orphan", &[1u8; 300]).unwrap();
+    store.mark_orphaned("s-orphan", "crash".into()).unwrap();
+
+    store.begin_recording("s-failed").unwrap();
+    store.commit_audio("s-failed", &[2u8; 150]).unwrap();
+    store.mark_failed("s-failed", "corrupt".into()).unwrap();
+
+    store.begin_recording("s-deliv-1").unwrap();
+    store.commit_audio("s-deliv-1", &[3u8; 250]).unwrap();
+    store
+        .mark_delivered("s-deliv-1", "hi".into(), "Hi.".into())
+        .unwrap();
+
+    store.begin_recording("s-deliv-no-wav").unwrap();
+    store.commit_audio("s-deliv-no-wav", &[4u8; 100]).unwrap();
+    store
+        .mark_delivered("s-deliv-no-wav", "ok".into(), "Ok.".into())
+        .unwrap();
+    std::fs::remove_file(dir.join("s-deliv-no-wav.wav")).unwrap();
+
+    let stats = store.storage_stats().unwrap();
+    assert_eq!(stats.total_takes, 6);
+    assert_eq!(stats.active_takes, 2);
+    assert_eq!(stats.orphaned_takes, 1);
+    assert_eq!(stats.failed_takes, 1);
+    assert_eq!(stats.delivered_takes, 2);
+    assert_eq!(stats.total_wav_bytes, 200 + 300 + 150 + 250);
+    assert!(stats.total_meta_bytes > 0);
+    assert_eq!(
+        stats.total_bytes(),
+        stats.total_wav_bytes + stats.total_meta_bytes
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use pellin_common::supervisor::Supervisor;
 use pellin_common::take_lifecycle::{
-    has_valid_wav, PruneReport, TakeRecord, TakeRetentionPolicy, TakeStatus, TakeStore,
+    has_valid_wav, PruneReport, TakeRecord, TakeRetentionPolicy, TakeStatus, TakeStorageStats,
+    TakeStore,
 };
 use pellin_core::dictionary::LiveDictionary;
 use pellin_core::postprocess::{postprocess_transcript, PostprocessOptions};
@@ -311,6 +312,21 @@ impl DictationPipeline {
         self.app.refresh_past_dictations(&self.take_store)?;
         self.app.sync_surface(adapter)?;
         Ok(report)
+    }
+
+    /// Prunes excess or over-budget `Failed`/`Delivered` takes using the active
+    /// `SettingsModel::retention` policy, clearing any stale capsule and refreshing `Past dictations`.
+    pub fn prune_with_settings(
+        &mut self,
+        adapter: &mut dyn NativeSurfaceAdapter,
+    ) -> io::Result<PruneReport> {
+        let policy = self.app.settings().retention;
+        self.prune_takes(policy, adapter)
+    }
+
+    /// Returns a read-only storage and status summary across all valid takes on disk.
+    pub fn storage_stats(&self) -> io::Result<TakeStorageStats> {
+        self.take_store.storage_stats()
     }
 
     /// Pastes a previously decoded take again without invoking the ASR worker.

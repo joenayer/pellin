@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pellin_common::take_lifecycle::{
-    has_valid_wav, read_bounded_json, write_atomic_json, TakeRecord, TakeStatus, TakeStore,
+    has_valid_wav, read_bounded_json, write_atomic_json, TakeRecord, TakeRetentionPolicy,
+    TakeStatus, TakeStore,
 };
 use pellin_core::decode::{list_engine_availability, Engine, EngineAvailability};
 use pellin_core::dictionary::{
@@ -349,6 +350,9 @@ pub struct SettingsModel {
     /// Opt-in only; defaults to `false`.
     #[serde(default)]
     pub cleanup_opt_in: bool,
+    /// Bounded take retention policy (`Delivered`/`Failed` caps); defaults to `TakeRetentionPolicy::default()`.
+    #[serde(default)]
+    pub retention: TakeRetentionPolicy,
     /// Verbatim first, always (non-negotiable ADR-004 invariant).
     #[serde(skip, default = "default_true")]
     verbatim_first: bool,
@@ -368,6 +372,7 @@ impl Default for SettingsModel {
             hands_free_chord: "Ctrl+Windows+Space".to_string(),
             engine: AsrEngineChoice::ParakeetV2,
             cleanup_opt_in: false,
+            retention: TakeRetentionPolicy::default(),
             verbatim_first: true,
             attached_numbers_only: true,
         }
@@ -399,6 +404,10 @@ impl SettingsModel {
 
     pub fn set_cleanup_opt_in(&mut self, enabled: bool) {
         self.cleanup_opt_in = enabled;
+    }
+
+    pub fn set_retention(&mut self, retention: TakeRetentionPolicy) {
+        self.retention = retention;
     }
 
     /// Returns whether optional cleanup should run for the active target app.

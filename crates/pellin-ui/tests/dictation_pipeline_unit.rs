@@ -979,3 +979,85 @@ fn pipeline_runs_cleanup_opt_in_for_non_ai_app_and_blocks_in_ai_app() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_retention_persists_atomically_and_pipeline_prunes_with_settings_and_reports_stats() {
+    let dir = temp_dir("retention_settings_stats");
+    let settings_path = dir.join("settings.json");
+
+    // 1) Legacy settings.json without a `retention` field loads cleanly with default policy.
+    fs::write(
+        &settings_path,
+        r#"{"shortcut_key":"Ctrl+Windows","hands_free_chord":"Ctrl+Windows+Space","engine":"parakeet-v2","cleanup_opt_in":false}"#,
+    )
+    .expect("write legacy settings");
+    let loaded_legacy = SettingsModel::load_or_default(&settings_path).expect("load legacy");
+    assert_eq!(
+        loaded_legacy.retention,
+        pellin_common::take_lifecycle::TakeRetentionPolicy::default()
+    );
+    assert!(loaded_legacy.verbatim_first());
+    assert!(loaded_legacy.attached_numbers_only());
+
+    // 2) Mutate retention, save atomically, and verify round-trip persistence.
+    let mut updated = loaded_legacy;
+    let custom_policy = pellin_common::take_lifecycle::TakeRetentionPolicy {
+        max_delivered: 1,
+        max_failed: 2,
+        max_total_wav_bytes: Some(1_048_576),
+    };
+    updated.set_retention(custom_policy);
+    updated
+        .save_atomic(&settings_path)
+        .expect("save updated settings");
+    let reloaded = SettingsModel::load_or_default(&settings_path).expect("reload settings");
+    assert_eq!(reloaded.retention, custom_policy);
+    assert!(reloaded.verbatim_first());
+    assert!(reloaded.attached_numbers_only());
+
+    // 3) Pipeline storage_stats + prune_with_settings apply the configured policy cleanly.
+    let live = Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty live"));
+    let mut app = AppViewModel::new(dir.join("dictionary.json"), live).expect("init app");
+    app.settings_mut().set_retention(custom_policy);
+    let take_store = TakeStore::new(dir.join("takes")).expect("init take store");
+    let mut pipeline = DictationPipeline::new(app, take_store);
+    let mut adapter = HeadlessSurfaceAdapter::default();
+    let samples = vec![500_i16; 320];
+
+    for id in ["take-r1", "take-r2", "take-r3"] {
+        let mut decoder = RecordingDecoder::succeed("hello world");
+        let mut paster = RecordingPaster::default();
+        let _ = pipeline
+            .process_captured_audio(
+                CapturedAudio {
+                    take_id: id,
+                    samples_i16: &samples,
+                    sample_rate_hz: 16_000,
+                    target_is_ai_app: false,
+                },
+                &mut decoder,
+                &mut paster,
+                &mut adapter,
+            )
+            .expect("process take");
+    }
+
+    let before = pipeline.storage_stats().expect("stats before prune");
+    assert_eq!(before.total_takes, 3);
+    assert_eq!(before.delivered_takes, 3);
+    assert!(before.total_wav_bytes > 0);
+    assert!(before.total_meta_bytes > 0);
+
+    let report = pipeline
+        .prune_with_settings(&mut adapter)
+        .expect("prune with settings");
+    assert_eq!(report.deleted_take_ids.len(), 2);
+
+    let after = pipeline.storage_stats().expect("stats after prune");
+    assert_eq!(after.total_takes, 1);
+    assert_eq!(after.delivered_takes, 1);
+    assert!(after.total_wav_bytes < before.total_wav_bytes);
+    assert_eq!(pipeline.app().past_dictations().rows().len(), 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}

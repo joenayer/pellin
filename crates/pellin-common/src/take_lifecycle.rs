@@ -70,6 +70,47 @@ pub struct PruneReport {
     pub preserved_active: usize,
 }
 
+/// Read-only storage usage summary returned by [`TakeStore::storage_stats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeStorageStats {
+    /// Total valid takes indexed in the store.
+    pub total_takes: usize,
+    /// Count of `Delivered` takes.
+    pub delivered_takes: usize,
+    /// Count of `Orphaned` takes awaiting user `Try again`.
+    pub orphaned_takes: usize,
+    /// Count of `Failed` takes.
+    pub failed_takes: usize,
+    /// Count of active (`Recording` + `PendingDecode`) takes.
+    pub active_takes: usize,
+    /// Total bytes across regular `.wav` files belonging to valid takes.
+    pub total_wav_bytes: u64,
+    /// Total bytes across regular `.json` metadata files belonging to valid takes.
+    pub total_meta_bytes: u64,
+}
+
+impl TakeStorageStats {
+    /// Returns combined regular-file bytes (`total_wav_bytes + total_meta_bytes`), saturating.
+    #[must_use]
+    pub fn total_bytes(&self) -> u64 {
+        self.total_wav_bytes.saturating_add(self.total_meta_bytes)
+    }
+}
+
+/// Returns the byte length of `path` when it is a regular file, `0` when absent or
+/// non-regular (e.g., symlink/dir), and propagates real I/O errors (e.g., `EACCES`/`EIO`).
+fn regular_file_len(path: &Path) -> io::Result<u64> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(if meta.file_type().is_file() {
+            meta.len()
+        } else {
+            0
+        }),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(err) => Err(err),
+    }
+}
+
 /// Returns `true` when `path` is a regular file meeting `MIN_WAV_BYTES`.
 #[must_use]
 pub fn has_valid_wav(path: &Path) -> bool {
@@ -347,11 +388,7 @@ impl TakeStore {
         let mut failed: Vec<(String, u64)> = Vec::new();
 
         for rec in records {
-            let wav_bytes = fs::symlink_metadata(self.wav_path(&rec.take_id))
-                .ok()
-                .filter(|m| m.file_type().is_file())
-                .map(|m| m.len())
-                .unwrap_or(0);
+            let wav_bytes = regular_file_len(&self.wav_path(&rec.take_id))?;
             match rec.status {
                 TakeStatus::Orphaned => {
                     preserved_orphaned += 1;
@@ -429,6 +466,28 @@ impl TakeStore {
             preserved_orphaned,
             preserved_active,
         })
+    }
+
+    /// Computes a read-only storage and status summary across all valid takes in the store.
+    pub fn storage_stats(&self) -> io::Result<TakeStorageStats> {
+        let records = self.list_all()?;
+        let mut stats = TakeStorageStats {
+            total_takes: records.len(),
+            ..TakeStorageStats::default()
+        };
+        for rec in records {
+            match rec.status {
+                TakeStatus::Delivered => stats.delivered_takes += 1,
+                TakeStatus::Orphaned => stats.orphaned_takes += 1,
+                TakeStatus::Failed => stats.failed_takes += 1,
+                TakeStatus::Recording | TakeStatus::PendingDecode => stats.active_takes += 1,
+            }
+            let wav_bytes = regular_file_len(&self.wav_path(&rec.take_id))?;
+            let meta_bytes = regular_file_len(&self.meta_path(&rec.take_id))?;
+            stats.total_wav_bytes = stats.total_wav_bytes.saturating_add(wav_bytes);
+            stats.total_meta_bytes = stats.total_meta_bytes.saturating_add(meta_bytes);
+        }
+        Ok(stats)
     }
 
     /// Lists all valid takes in the store, newest first (tie-broken by `take_id` descending).
