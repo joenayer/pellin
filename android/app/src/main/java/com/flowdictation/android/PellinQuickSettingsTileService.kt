@@ -41,13 +41,14 @@ class PellinQuickSettingsTileService : TileService() {
             PellinTileClickAction.REQUIRE_UNLOCK,
             PellinTileClickAction.IGNORE_WHILE_DICTATING,
             -> return
-            PellinTileClickAction.OPEN_OVERLAY_SETTINGS -> openTypingSettingsCollapsed()
+            PellinTileClickAction.OPEN_TYPING_SETTINGS -> openTypingSettingsCollapsed()
             PellinTileClickAction.ENABLE_AND_REVIVE_BUBBLE -> {
                 val prefs = Prefs(this)
                 prefs.bubbleEnabled = true
                 try {
                     startForegroundService(DictationService.setBubbleIntent(this, true))
                 } catch (err: IllegalStateException) {
+                    // Covers Android 12+ ForegroundServiceStartNotAllowedException (subclass).
                     Log.w(TAG, "Quick Settings FGS start blocked; opening typing settings", err)
                     prefs.bubbleEnabled = false
                     openTypingSettingsCollapsed()
@@ -63,6 +64,7 @@ class PellinQuickSettingsTileService : TileService() {
                 try {
                     startService(DictationService.setBubbleIntent(this, false))
                 } catch (err: IllegalStateException) {
+                    // Covers background start restriction when DictationService is not running.
                     Log.d(TAG, "DictationService not running during tile disable", err)
                 } catch (err: SecurityException) {
                     Log.w(TAG, "SecurityException disabling bubble from tile", err)
@@ -101,14 +103,15 @@ class PellinQuickSettingsTileService : TileService() {
             deviceLocked = isLocked,
             overlayGranted = Settings.canDrawOverlays(this),
             bubbleEnabled = bubbleEnabled,
-            dictationActive = DictationEvents.state != DictState.IDLE,
+            dictState = DictationEvents.state,
         )
     }
 
     private fun refreshTile() {
         val tile = qsTile ?: return
         val ui = PellinTilePolicy.present(snapshot())
-        tile.label = getString(R.string.qs_tile_label)
+        val labelText = getString(R.string.qs_tile_label)
+        tile.label = labelText
         tile.state = when (ui.visualState) {
             PellinTileVisualState.UNAVAILABLE -> Tile.STATE_UNAVAILABLE
             PellinTileVisualState.INACTIVE -> Tile.STATE_INACTIVE
@@ -119,9 +122,13 @@ class PellinQuickSettingsTileService : TileService() {
             PellinTileSubtitle.SETUP_NEEDED -> R.string.qs_tile_subtitle_setup
             PellinTileSubtitle.OFF -> R.string.qs_tile_subtitle_off
             PellinTileSubtitle.READY -> R.string.qs_tile_subtitle_ready
+            PellinTileSubtitle.PREPARING -> R.string.qs_tile_subtitle_preparing
             PellinTileSubtitle.LISTENING -> R.string.qs_tile_subtitle_listening
+            PellinTileSubtitle.TRANSCRIBING -> R.string.qs_tile_subtitle_transcribing
+            PellinTileSubtitle.DISCARDING -> R.string.qs_tile_subtitle_discarding
         }
         val subtitleText = getString(subtitleRes)
+        tile.contentDescription = "$labelText, $subtitleText"
         if (Build.VERSION.SDK_INT >= 29) {
             tile.subtitle = subtitleText
         }

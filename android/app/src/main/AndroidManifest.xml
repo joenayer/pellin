@@ -160,7 +160,7 @@
         <service
             android:name=".PellinQuickSettingsTileService"
             android:exported="true"
-            android:icon="@drawable/wi_microphone"
+            android:icon="@drawable/ic_qs_pellin_mic"
             android:label="@string/qs_tile_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

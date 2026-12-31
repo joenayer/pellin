@@ -380,5 +380,8 @@
     <string name="qs_tile_subtitle_setup">Setup needed</string>
     <string name="qs_tile_subtitle_off">Off</string>
     <string name="qs_tile_subtitle_ready">Ready</string>
+    <string name="qs_tile_subtitle_preparing">Starting</string>
     <string name="qs_tile_subtitle_listening">Listening</string>
+    <string name="qs_tile_subtitle_transcribing">Transcribing</string>
+    <string name="qs_tile_subtitle_discarding">Stopping</string>
 </resources>

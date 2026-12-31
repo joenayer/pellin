@@ -351,6 +351,7 @@ class MainActivity : FlowActivity(), DictationListener {
                 else {
                     prefs.bubbleEnabled = false
                     send(DictationService.setBubbleIntent(this, false))
+                    PellinQuickSettingsTileService.requestRefresh(this)
                     refreshSetup()
                 }
             }
@@ -1455,6 +1456,7 @@ class MainActivity : FlowActivity(), DictationListener {
             prefs.bubbleEnabled = true
             startForegroundService(DictationService.setBubbleIntent(this, true))
         } catch (_: Exception) { prefs.bubbleEnabled = false; message("Could not enable the floating microphone. Try again.") }
+        finally { PellinQuickSettingsTileService.requestRefresh(this) }
         refreshSetup()
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
