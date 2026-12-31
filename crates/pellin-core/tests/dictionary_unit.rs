@@ -263,3 +263,40 @@ fn bare_lowercase_import_never_downgrades_existing_capitalization() {
     assert_eq!(out, "Check Claude, Gemini, GitHub, Shopify, and CPG.");
     assert_eq!(count, 2);
 }
+
+#[test]
+fn load_json_rejects_directory_oversized_and_unix_symlink() {
+    let dir = std::env::temp_dir().join(format!(
+        "pellin_dict_guard_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let dict_path = dir.join("dictionary.json");
+    let mut store = DictionaryStore::new();
+    store.add_entry(active_entry("e1", &["veeqo"], "Veeqo"));
+    store.save_atomic_json(&dict_path).unwrap();
+
+    let dir_err = DictionaryStore::load_json(&dir).expect_err("directory must be rejected");
+    assert_eq!(dir_err.kind(), std::io::ErrorKind::InvalidInput);
+
+    let big_path = dir.join("oversized.json");
+    let oversized = vec![b' '; 4 * 1024 * 1024 + 16];
+    std::fs::write(&big_path, &oversized).unwrap();
+    let big_err = DictionaryStore::load_json(&big_path).expect_err("oversized file must fail");
+    assert_eq!(big_err.kind(), std::io::ErrorKind::InvalidData);
+
+    #[cfg(unix)]
+    {
+        let link = dir.join("dict-link.json");
+        std::os::unix::fs::symlink(&dict_path, &link).expect("create symlink");
+        let link_err = DictionaryStore::load_json(&link).expect_err("symlink must be rejected");
+        assert_eq!(link_err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
