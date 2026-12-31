@@ -1,9 +1,10 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
-//! `--delete-take`, `--prune-takes`, `--show-settings`, `--list-words`, `--export-words`).
+//! `--delete-take`, `--prune-takes`, `--show-settings`, `--list-words`, `--export-words`,
+//! `--import-words`).
 
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -12,7 +13,10 @@ use pellin_common::take_lifecycle::{
     TakeStore,
 };
 use pellin_core::decode::list_engine_availability;
-use pellin_core::dictionary::{DictionaryEntry, DictionaryStore, EntrySource, EntryStatus};
+use pellin_core::dictionary::{
+    CompiledDictionary, DictionaryEntry, DictionaryStore, EntrySource, EntryStatus,
+    MAX_DICTIONARY_BYTES,
+};
 use pellin_ui::sheets::SettingsModel;
 
 /// Attempts to dispatch a non-worker CLI subcommand.
@@ -108,10 +112,29 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
         "--export-words" => {
             match parse_single_path_flag(&args[1..], "--dictionary")
                 .and_then(|dict_path| run_list_words(dict_path.as_deref()))
+                .and_then(|store| write_stdout(&store.export_corrections_txt()))
             {
-                Ok(store) => print!("{}", store.export_corrections_txt()),
+                Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --export-words failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--import-words" => {
+            match parse_import_words_cli_args(&args[1..]).and_then(
+                |(input_path, dict_path, status)| {
+                    let (imported, total) = run_import_words(&input_path, &dict_path, status)?;
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_import_words_json(imported, total, status)
+                    ))
+                },
+            ) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --import-words failed: {err}");
                     process::exit(1);
                 }
             }
@@ -391,6 +414,183 @@ fn run_show_settings(settings_path: Option<&Path>) -> io::Result<SettingsModel> 
     }
 }
 
+fn write_stdout_with<W: Write>(writer: &mut W, text: &str) -> io::Result<()> {
+    match writer.write_all(text.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn write_stdout(text: &str) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    write_stdout_with(&mut stdout, text)
+}
+
+fn parse_import_words_cli_args(args: &[String]) -> io::Result<(PathBuf, PathBuf, EntryStatus)> {
+    let mut input_path: Option<PathBuf> = None;
+    let mut dict_path: Option<PathBuf> = None;
+    let mut staged = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--dictionary" {
+            let val = args.get(i + 1).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--dictionary requires a non-empty file path",
+                )
+            })?;
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--dictionary=") {
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 1;
+        } else if arg == "--staged" {
+            if staged {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "duplicate `--staged` flag",
+                ));
+            }
+            staged = true;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else if input_path.is_none() {
+            if arg.trim().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "input file path for `--import-words` must be non-empty",
+                ));
+            }
+            input_path = Some(PathBuf::from(arg));
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected extra argument `{arg}`"),
+            ));
+        }
+    }
+
+    let input = input_path.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "missing input file path for `--import-words`",
+        )
+    })?;
+    let status = if staged {
+        EntryStatus::Staged
+    } else {
+        EntryStatus::Active
+    };
+    Ok((
+        input,
+        dict_path.unwrap_or_else(default_dictionary_path),
+        status,
+    ))
+}
+
+fn read_bounded_regular_text(path: &Path, max_bytes: u64) -> io::Result<String> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("input file must not be a symlink: {}", path.display()),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("input path is not a regular file: {}", path.display()),
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "input file exceeds maximum size ({max_bytes} bytes): {}",
+                path.display()
+            ),
+        ));
+    }
+    let file = fs::File::open(path)?;
+    let open_meta = file.metadata()?;
+    if !open_meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("input path is not a regular file: {}", path.display()),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.dev(), meta.ino()) != (open_meta.dev(), open_meta.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("input file changed during open: {}", path.display()),
+            ));
+        }
+    }
+    if open_meta.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "input file exceeds maximum size ({max_bytes} bytes): {}",
+                path.display()
+            ),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "input file exceeds maximum size ({max_bytes} bytes): {}",
+                path.display()
+            ),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("input file is not valid UTF-8: {err}"),
+        )
+    })
+}
+
+fn run_import_words(
+    input_path: &Path,
+    dict_path: &Path,
+    status: EntryStatus,
+) -> io::Result<(usize, usize)> {
+    let txt = read_bounded_regular_text(input_path, MAX_DICTIONARY_BYTES)?;
+    let mut store = match DictionaryStore::load_json(dict_path) {
+        Ok(store) => store,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DictionaryStore::new(),
+        Err(err) => return Err(err),
+    };
+    let imported = store.import_corrections_txt(&txt, status);
+    CompiledDictionary::compile(store.entries())
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    store.save_atomic_json(dict_path)?;
+    Ok((imported, store.entries().len()))
+}
+
+fn format_import_words_json(imported: usize, total_entries: usize, status: EntryStatus) -> String {
+    format!(
+        "{{\"imported\":{imported},\"total_entries\":{total_entries},\"status\":\"{}\"}}",
+        entry_status_str(status)
+    )
+}
+
 fn run_list_words(dict_path: Option<&Path>) -> io::Result<DictionaryStore> {
     match dict_path {
         Some(path) => DictionaryStore::load_json(path),
@@ -630,10 +830,35 @@ pub(crate) fn flag_value(args: &[String], flag: &str) -> Option<String> {
 
 #[cfg(test)]
 mod cli_tests {
-    use super::{escape_json, flag_value};
+    use std::io;
+
+    use super::{escape_json, flag_value, write_stdout_with};
+
+    struct FailWriter(io::ErrorKind);
+
+    impl io::Write for FailWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(self.0, "simulated write error"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     fn vec_s(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn write_stdout_with_ignores_broken_pipe_and_propagates_other_errors() {
+        let mut broken = FailWriter(io::ErrorKind::BrokenPipe);
+        write_stdout_with(&mut broken, "Veeqo\n").expect("BrokenPipe should exit cleanly");
+
+        let mut other = FailWriter(io::ErrorKind::PermissionDenied);
+        let err = write_stdout_with(&mut other, "Veeqo\n")
+            .expect_err("non-BrokenPipe write error must propagate");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
