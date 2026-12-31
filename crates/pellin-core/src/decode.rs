@@ -129,6 +129,54 @@ impl Engine {
             Engine::CohereTranscribe2Nano => Some(32),
         }
     }
+
+    /// All desktop ASR engines supported by `pellin-core`, in display order.
+    pub const ALL: &'static [Engine] = &[
+        Engine::ParakeetV2,
+        Engine::ParakeetV3,
+        Engine::CohereTranscribe2Nano,
+    ];
+
+    /// Inspects `models_root` to verify whether every required file for this
+    /// engine exists as a non-empty regular file on disk.
+    #[must_use]
+    pub fn check_availability(self, models_root: &Path) -> EngineAvailability {
+        let dir = models_root.join(self.model_dir_name());
+        let missing_files: Vec<&'static str> = self
+            .required_model_files()
+            .iter()
+            .copied()
+            .filter(|name| {
+                !std::fs::metadata(dir.join(name))
+                    .map(|m| m.is_file() && m.len() > 0)
+                    .unwrap_or(false)
+            })
+            .collect();
+        EngineAvailability {
+            engine: self,
+            dir,
+            installed: missing_files.is_empty(),
+            missing_files,
+        }
+    }
+}
+
+/// On-disk installation status of one offline ASR engine pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineAvailability {
+    pub engine: Engine,
+    pub dir: PathBuf,
+    pub installed: bool,
+    pub missing_files: Vec<&'static str>,
+}
+
+/// Checks on-disk installation status for every engine in [`Engine::ALL`].
+#[must_use]
+pub fn list_engine_availability(models_root: &Path) -> Vec<EngineAvailability> {
+    Engine::ALL
+        .iter()
+        .map(|&engine| engine.check_availability(models_root))
+        .collect()
 }
 
 /// The outcome of one decode: the recognizer's text, untouched.
@@ -266,7 +314,10 @@ impl Recognizer {
         let root = models_root.join(engine.model_dir_name());
         for filename in engine.required_model_files() {
             let path = root.join(filename);
-            if !path.exists() {
+            let ready = std::fs::metadata(&path)
+                .map(|m| m.is_file() && m.len() > 0)
+                .unwrap_or(false);
+            if !ready {
                 return Err(DecodeError::MissingModelFile { path });
             }
         }
@@ -593,7 +644,19 @@ mod tests {
             other => panic!("unexpected error: {other:?}"),
         }
 
+        // Zero-byte file must still be rejected as missing.
         std::fs::write(model_dir.join("cohere-encoder.int8.onnx"), b"").unwrap();
+        let err = Recognizer::load(&dir, Engine::CohereTranscribe2Nano, 4)
+            .err()
+            .expect("empty encoder must fail");
+        match err {
+            DecodeError::MissingModelFile { path } => {
+                assert!(path.ends_with("cohere-encoder.int8.onnx"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        std::fs::write(model_dir.join("cohere-encoder.int8.onnx"), b"stub").unwrap();
         let err = Recognizer::load(&dir, Engine::CohereTranscribe2Nano, 4)
             .err()
             .expect("missing decoder must fail");
@@ -604,7 +667,7 @@ mod tests {
             other => panic!("unexpected error: {other:?}"),
         }
 
-        std::fs::write(model_dir.join("cohere-decoder.int8.onnx"), b"").unwrap();
+        std::fs::write(model_dir.join("cohere-decoder.int8.onnx"), b"stub").unwrap();
         let err = Recognizer::load(&dir, Engine::CohereTranscribe2Nano, 4)
             .err()
             .expect("missing tokens must fail");
