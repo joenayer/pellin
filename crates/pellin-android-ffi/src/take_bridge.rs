@@ -14,6 +14,7 @@ pub use pellin_common::take_lifecycle::MIN_WAV_BYTES;
 use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
 use pellin_core::decode::SAMPLE_RATE;
 use pellin_core::postprocess::{postprocess_transcript, PostprocessOptions};
+use pellin_core::target_app::TargetAppContext;
 use pellin_core::wav::encode_pcm16_mono_wav;
 use serde::Serialize;
 
@@ -184,6 +185,22 @@ impl AndroidTakeBridge {
             cleanup_opt_in: settings.settings().cleanup_opt_in,
             target_is_ai_app,
         };
+        self.complete_take_with_options(take_id, raw_text, dictionary, opts)
+    }
+
+    /// Runs the shared ADR-003 + ADR-004 post-decode pipeline using Android's active
+    /// `EditorInfo.packageName` so AI apps (`com.anthropic.claude`, `com.openai.chatgpt`,
+    /// `com.google.android.apps.bard`, etc.) automatically receive zero cleanup.
+    pub fn complete_take_for_android_package(
+        &self,
+        take_id: &str,
+        raw_text: &str,
+        dictionary: &AndroidDictionaryBridge,
+        settings: &AndroidSettingsBridge,
+        package_name: &str,
+    ) -> io::Result<TakeRecord> {
+        let target = TargetAppContext::android_package(package_name);
+        let opts = PostprocessOptions::for_target_app(settings.settings().cleanup_opt_in, &target);
         self.complete_take_with_options(take_id, raw_text, dictionary, opts)
     }
 

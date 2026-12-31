@@ -18,6 +18,7 @@
 
 use crate::cleanup::{clean, CleanupSettings};
 use crate::dictionary::LiveDictionary;
+use crate::target_app::{is_ai_app, TargetAppContext};
 
 /// Options controlling the shared deterministic post-decode pipeline (ADR-004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -30,6 +31,16 @@ pub struct PostprocessOptions {
 }
 
 impl PostprocessOptions {
+    /// Builds post-processing options from user opt-in and a [`TargetAppContext`],
+    /// automatically enforcing ADR-004's unconditional AI-app cleanup block.
+    #[must_use]
+    pub fn for_target_app(cleanup_opt_in: bool, target: &TargetAppContext) -> Self {
+        Self {
+            cleanup_opt_in,
+            target_is_ai_app: is_ai_app(target),
+        }
+    }
+
     /// Returns `true` only when cleanup is opted in AND the target is not an AI app.
     #[must_use]
     pub fn cleanup_enabled(self) -> bool {
