@@ -1,0 +1,375 @@
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use pellin_android_ffi::dictionary_bridge::AndroidDictionaryBridge;
+use pellin_android_ffi::engine_bridge::{
+    list_engine_availability, list_engine_availability_json, AndroidEngineChoice,
+    AndroidSettingsBridge, MAX_ANDROID_SETTINGS_BYTES,
+};
+use pellin_android_ffi::take_bridge::AndroidTakeBridge;
+use pellin_common::take_lifecycle::TakeStatus;
+use pellin_core::decode::{Engine, SAMPLE_RATE};
+use pellin_core::wav::read_pcm16_mono_wav;
+
+fn temp_dir(prefix: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("{prefix}_{}_{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+#[test]
+fn settings_bridge_defaults_and_atomic_persistence_roundtrip() {
+    let dir = temp_dir("pellin_android_settings_rt");
+    let path = dir.join("settings.json");
+
+    let mut bridge = AndroidSettingsBridge::open(&path).expect("open missing settings");
+    assert_eq!(bridge.settings().engine, AndroidEngineChoice::ParakeetV2);
+    assert!(!bridge.settings().cleanup_opt_in);
+    assert!(bridge.settings().verbatim_first());
+    assert!(bridge.settings().attached_numbers_only());
+    assert!(!bridge.effective_cleanup(false));
+    assert!(!bridge.effective_cleanup(true));
+
+    let chosen = bridge
+        .set_engine_by_id("cohere-2-nano")
+        .expect("select cohere-2-nano");
+    assert_eq!(chosen, AndroidEngineChoice::CohereTranscribe2Nano);
+    assert_eq!(chosen.to_core_engine(), Engine::CohereTranscribe2Nano);
+    assert_eq!(
+        AndroidEngineChoice::from_core_engine(Engine::ParakeetV3),
+        None
+    );
+
+    bridge.set_cleanup_opt_in(true).expect("enable cleanup");
+
+    let reloaded = AndroidSettingsBridge::open(&path).expect("reload settings");
+    assert_eq!(
+        reloaded.settings().engine,
+        AndroidEngineChoice::CohereTranscribe2Nano
+    );
+    assert!(reloaded.settings().cleanup_opt_in);
+    assert!(reloaded.settings().verbatim_first());
+    assert!(reloaded.settings().attached_numbers_only());
+
+    let json = reloaded
+        .export_settings_json()
+        .expect("export settings json");
+    let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+    assert_eq!(parsed["engine"], "cohere-2-nano");
+    assert_eq!(parsed["cleanup_opt_in"], true);
+    assert_eq!(parsed["verbatim_first"], true);
+    assert_eq!(parsed["attached_numbers_only"], true);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_bridge_enforces_adr004_tamper_resistance_and_ai_app_cleanup_block() {
+    let dir = temp_dir("pellin_android_settings_tamper");
+    let path = dir.join("settings.json");
+
+    fs::write(
+        &path,
+        r#"{
+  "engine": "parakeet-v2",
+  "cleanup_opt_in": true,
+  "verbatim_first": false,
+  "attached_numbers_only": false
+}"#,
+    )
+    .expect("write tampered json");
+
+    let bridge = AndroidSettingsBridge::open(&path).expect("open tampered settings");
+    assert!(bridge.settings().verbatim_first());
+    assert!(bridge.settings().attached_numbers_only());
+    assert!(bridge.effective_cleanup(false));
+    assert!(!bridge.effective_cleanup(true));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_bridge_rejects_oversized_and_unknown_engine_id() {
+    let dir = temp_dir("pellin_android_settings_bounds");
+    let oversized_path = dir.join("oversized.json");
+    fs::write(&oversized_path, vec![b' '; MAX_ANDROID_SETTINGS_BYTES + 1])
+        .expect("write oversized file");
+
+    let err = AndroidSettingsBridge::open(&oversized_path)
+        .err()
+        .expect("must reject oversized settings");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+    let ok_path = dir.join("ok.json");
+    let mut bridge = AndroidSettingsBridge::open(&ok_path).expect("open ok");
+    let bad_err = bridge
+        .set_engine_by_id("whisper-large")
+        .expect_err("must reject unknown engine id");
+    assert_eq!(bad_err.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(bridge.settings().engine, AndroidEngineChoice::ParakeetV2);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn list_engine_availability_reports_missing_and_installed_packs() {
+    let dir = temp_dir("pellin_android_engines");
+
+    let initial = list_engine_availability(&dir);
+    assert_eq!(initial.len(), 2);
+    assert!(initial.iter().all(|e| !e.installed));
+
+    let cohere_dir = dir.join(Engine::CohereTranscribe2Nano.model_dir_name());
+    fs::create_dir_all(&cohere_dir).expect("create cohere dir");
+    for file in Engine::CohereTranscribe2Nano.required_model_files() {
+        fs::write(cohere_dir.join(file), b"non-empty").expect("write model file");
+    }
+
+    let updated = list_engine_availability(&dir);
+    let parakeet = updated
+        .iter()
+        .find(|e| e.config_id == "parakeet-v2")
+        .expect("parakeet entry");
+    let cohere = updated
+        .iter()
+        .find(|e| e.config_id == "cohere-2-nano")
+        .expect("cohere entry");
+
+    assert!(!parakeet.installed);
+    assert_eq!(parakeet.missing_files.len(), 4);
+    assert!(parakeet.supports_hotwords);
+    assert_eq!(parakeet.max_chunk_seconds, None);
+
+    assert!(cohere.installed);
+    assert!(cohere.missing_files.is_empty());
+    assert!(!cohere.supports_hotwords);
+    assert_eq!(cohere.max_chunk_seconds, Some(32));
+
+    let json = list_engine_availability_json(&dir).expect("serialize availability");
+    let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+    assert_eq!(parsed.as_array().map(|a| a.len()), Some(2));
+    assert_eq!(parsed[1]["config_id"], "cohere-2-nano");
+    assert_eq!(parsed[1]["installed"], true);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn take_bridge_commit_pcm16_mono_audio_encodes_valid_wav_and_rejects_invalid_inputs() {
+    let dir = temp_dir("pellin_android_pcm16");
+    let bridge = AndroidTakeBridge::open(&dir).expect("open take bridge");
+
+    let bad_rate = bridge
+        .commit_pcm16_mono_audio("bad_rate", 48_000, &[100, -100])
+        .expect_err("reject non-16kHz");
+    assert_eq!(bad_rate.kind(), io::ErrorKind::InvalidInput);
+
+    let empty = bridge
+        .commit_pcm16_mono_audio("empty_pcm", SAMPLE_RATE, &[])
+        .expect_err("reject empty pcm");
+    assert_eq!(empty.kind(), io::ErrorKind::InvalidInput);
+
+    let samples: Vec<i16> = vec![0, 500, -500, 12_345, -12_345, 32_767, -32_768];
+    let rec = bridge
+        .commit_pcm16_mono_audio("take_pcm_1", SAMPLE_RATE, &samples)
+        .expect("commit valid pcm16");
+    assert_eq!(rec.status, TakeStatus::PendingDecode);
+
+    let decoded = read_pcm16_mono_wav(&rec.wav_path).expect("parse committed wav");
+    assert_eq!(decoded.sample_rate, SAMPLE_RATE);
+    assert_eq!(decoded.samples, samples);
+
+    let dup = bridge
+        .commit_pcm16_mono_audio("take_pcm_1", SAMPLE_RATE, &samples)
+        .expect_err("reject duplicate take_id");
+    assert_eq!(dup.kind(), io::ErrorKind::AlreadyExists);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn take_bridge_prepare_retry_guards_active_and_delivered_and_missing_wav() {
+    let dir = temp_dir("pellin_android_retry");
+    let bridge = AndroidTakeBridge::open(&dir).expect("open take bridge");
+
+    let samples = vec![120i16; 320];
+    let rec = bridge
+        .commit_pcm16_mono_audio("take_retry_1", SAMPLE_RATE, &samples)
+        .expect("commit audio");
+    assert_eq!(rec.status, TakeStatus::PendingDecode);
+
+    // Active PendingDecode cannot be retried
+    let active_err = bridge
+        .prepare_retry("take_retry_1")
+        .expect_err("reject active PendingDecode retry");
+    assert_eq!(active_err.kind(), io::ErrorKind::InvalidInput);
+
+    // Orphaned with intact WAV can be retried
+    let orphaned = bridge
+        .mark_orphaned("take_retry_1", "worker killed by One UI".to_string())
+        .expect("mark orphaned");
+    assert_eq!(orphaned.status, TakeStatus::Orphaned);
+
+    let retried = bridge
+        .prepare_retry("take_retry_1")
+        .expect("prepare retry on orphaned take");
+    assert_eq!(retried.status, TakeStatus::PendingDecode);
+    assert_eq!(retried.attempts, 1);
+
+    // Delivered cannot be retried
+    bridge
+        .mark_delivered(
+            "take_retry_1",
+            "hello world".to_string(),
+            "hello world".to_string(),
+        )
+        .expect("mark delivered");
+    let delivered_err = bridge
+        .prepare_retry("take_retry_1")
+        .expect_err("reject delivered retry");
+    assert_eq!(delivered_err.kind(), io::ErrorKind::InvalidInput);
+
+    // Failed take with deleted WAV fails with NotFound
+    let rec2 = bridge
+        .commit_pcm16_mono_audio("take_retry_missing_wav", SAMPLE_RATE, &samples)
+        .expect("commit audio 2");
+    bridge
+        .mark_failed("take_retry_missing_wav", "decode error".to_string())
+        .expect("mark failed");
+    fs::remove_file(&rec2.wav_path).expect("delete wav");
+    let missing_err = bridge
+        .prepare_retry("take_retry_missing_wav")
+        .expect_err("reject missing wav");
+    assert_eq!(missing_err.kind(), io::ErrorKind::NotFound);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn take_bridge_complete_with_dictionary_handles_blank_and_paste_again_works() {
+    let dir = temp_dir("pellin_android_paste_again");
+    let bridge = AndroidTakeBridge::open(&dir).expect("open take bridge");
+    let mut dict =
+        AndroidDictionaryBridge::open(dir.join("dictionary.json")).expect("open dictionary");
+    let staged_id = dict
+        .stage_candidate("pell in", "Pellin")
+        .expect("stage word");
+    dict.approve_staged(&staged_id).expect("approve word");
+
+    let samples = vec![42i16; 160];
+    bridge
+        .commit_pcm16_mono_audio("take_paste_1", SAMPLE_RATE, &samples)
+        .expect("commit audio");
+
+    // Blank transcript is rejected and leaves take Orphaned for Try again.
+    let blank_err = bridge
+        .complete_take_with_dictionary("take_paste_1", " \n\t ", &dict)
+        .expect_err("reject blank transcript");
+    assert_eq!(blank_err.kind(), io::ErrorKind::InvalidInput);
+
+    let not_ready = bridge
+        .paste_again_text("take_paste_1")
+        .expect_err("reject paste_again on orphaned take");
+    assert_eq!(not_ready.kind(), io::ErrorKind::InvalidInput);
+
+    // Retry from Orphaned, then complete with 0 ms dictionary rewrite.
+    let retried = bridge
+        .prepare_retry("take_paste_1")
+        .expect("retry orphaned");
+    assert_eq!(retried.attempts, 1);
+
+    let delivered = bridge
+        .complete_take_with_dictionary("take_paste_1", "ship pell in", &dict)
+        .expect("deliver valid text with dictionary");
+    assert_eq!(delivered.status, TakeStatus::Delivered);
+    assert_eq!(delivered.delivered_text.as_deref(), Some("ship Pellin"));
+
+    let text = bridge
+        .paste_again_text("take_paste_1")
+        .expect("paste_again_text");
+    assert_eq!(text, "ship Pellin");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn take_bridge_round2_guards_missing_delivered_corrupt_wav_and_invalid_id() {
+    let dir = temp_dir("pellin_android_round2_guards");
+    let bridge = AndroidTakeBridge::open(&dir).expect("open take bridge");
+    let dict = AndroidDictionaryBridge::open(dir.join("dictionary.json")).expect("open dictionary");
+
+    // Invalid take_id rejected before WAV encoding/allocation.
+    let bad_id = bridge
+        .commit_pcm16_mono_audio("../escape", SAMPLE_RATE, &[10, 20])
+        .expect_err("reject path traversal take_id");
+    assert_eq!(bad_id.kind(), io::ErrorKind::InvalidInput);
+
+    // Non-RIFF garbage >= 45 bytes is rejected by begin_and_commit_audio.
+    let garbage = vec![b'X'; 64];
+    let bad_wav = bridge
+        .begin_and_commit_audio("garbage_wav", &garbage)
+        .expect_err("reject non-RIFF payload");
+    assert_eq!(bad_wav.kind(), io::ErrorKind::InvalidInput);
+
+    // Missing take_id on complete_take_with_dictionary returns NotFound even on blank text.
+    let missing = bridge
+        .complete_take_with_dictionary("does_not_exist", "   ", &dict)
+        .expect_err("missing take must return NotFound");
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+
+    // Delivered take cannot be downgraded by complete_take_with_dictionary, mark_orphaned, or mark_failed.
+    let samples = vec![77i16; 160];
+    let rec = bridge
+        .commit_pcm16_mono_audio("take_delivered_guard", SAMPLE_RATE, &samples)
+        .expect("commit audio");
+    bridge
+        .complete_take_with_dictionary("take_delivered_guard", "final words", &dict)
+        .expect("deliver take");
+
+    let dup_blank = bridge
+        .complete_take_with_dictionary("take_delivered_guard", "   ", &dict)
+        .expect_err("must not downgrade Delivered on blank text");
+    assert_eq!(dup_blank.kind(), io::ErrorKind::InvalidInput);
+
+    let orphan_err = bridge
+        .mark_orphaned("take_delivered_guard", "late crash".to_string())
+        .expect_err("must not mark Delivered as Orphaned");
+    assert_eq!(orphan_err.kind(), io::ErrorKind::InvalidInput);
+
+    let fail_err = bridge
+        .mark_failed("take_delivered_guard", "late failure".to_string())
+        .expect_err("must not mark Delivered as Failed");
+    assert_eq!(fail_err.kind(), io::ErrorKind::InvalidInput);
+
+    // Still Delivered and pasteable.
+    assert_eq!(
+        bridge
+            .paste_again_text("take_delivered_guard")
+            .expect("still pasteable"),
+        "final words"
+    );
+
+    // Corrupt WAV on disk causes prepare_retry to return NotFound.
+    let rec2 = bridge
+        .commit_pcm16_mono_audio("take_corrupt_wav", SAMPLE_RATE, &samples)
+        .expect("commit audio 2");
+    bridge
+        .mark_orphaned("take_corrupt_wav", "killed".to_string())
+        .expect("mark orphaned");
+    fs::write(&rec2.wav_path, vec![0u8; 64]).expect("corrupt wav on disk");
+    let corrupt_retry = bridge
+        .prepare_retry("take_corrupt_wav")
+        .expect_err("reject corrupt non-RIFF WAV on retry");
+    assert_eq!(corrupt_retry.kind(), io::ErrorKind::NotFound);
+
+    // Sanity: original delivered take's WAV is untouched.
+    assert!(rec.wav_path.exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
