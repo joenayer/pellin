@@ -297,3 +297,79 @@ fn take_bridge_complete_with_dictionary_handles_blank_and_paste_again_works() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn take_bridge_round2_guards_missing_delivered_corrupt_wav_and_invalid_id() {
+    let dir = temp_dir("pellin_android_round2_guards");
+    let bridge = AndroidTakeBridge::open(&dir).expect("open take bridge");
+    let dict = AndroidDictionaryBridge::open(dir.join("dictionary.json")).expect("open dictionary");
+
+    // Invalid take_id rejected before WAV encoding/allocation.
+    let bad_id = bridge
+        .commit_pcm16_mono_audio("../escape", SAMPLE_RATE, &[10, 20])
+        .expect_err("reject path traversal take_id");
+    assert_eq!(bad_id.kind(), io::ErrorKind::InvalidInput);
+
+    // Non-RIFF garbage >= 45 bytes is rejected by begin_and_commit_audio.
+    let garbage = vec![b'X'; 64];
+    let bad_wav = bridge
+        .begin_and_commit_audio("garbage_wav", &garbage)
+        .expect_err("reject non-RIFF payload");
+    assert_eq!(bad_wav.kind(), io::ErrorKind::InvalidInput);
+
+    // Missing take_id on complete_take_with_dictionary returns NotFound even on blank text.
+    let missing = bridge
+        .complete_take_with_dictionary("does_not_exist", "   ", &dict)
+        .expect_err("missing take must return NotFound");
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+
+    // Delivered take cannot be downgraded by complete_take_with_dictionary, mark_orphaned, or mark_failed.
+    let samples = vec![77i16; 160];
+    let rec = bridge
+        .commit_pcm16_mono_audio("take_delivered_guard", SAMPLE_RATE, &samples)
+        .expect("commit audio");
+    bridge
+        .complete_take_with_dictionary("take_delivered_guard", "final words", &dict)
+        .expect("deliver take");
+
+    let dup_blank = bridge
+        .complete_take_with_dictionary("take_delivered_guard", "   ", &dict)
+        .expect_err("must not downgrade Delivered on blank text");
+    assert_eq!(dup_blank.kind(), io::ErrorKind::InvalidInput);
+
+    let orphan_err = bridge
+        .mark_orphaned("take_delivered_guard", "late crash".to_string())
+        .expect_err("must not mark Delivered as Orphaned");
+    assert_eq!(orphan_err.kind(), io::ErrorKind::InvalidInput);
+
+    let fail_err = bridge
+        .mark_failed("take_delivered_guard", "late failure".to_string())
+        .expect_err("must not mark Delivered as Failed");
+    assert_eq!(fail_err.kind(), io::ErrorKind::InvalidInput);
+
+    // Still Delivered and pasteable.
+    assert_eq!(
+        bridge
+            .paste_again_text("take_delivered_guard")
+            .expect("still pasteable"),
+        "final words"
+    );
+
+    // Corrupt WAV on disk causes prepare_retry to return NotFound.
+    let rec2 = bridge
+        .commit_pcm16_mono_audio("take_corrupt_wav", SAMPLE_RATE, &samples)
+        .expect("commit audio 2");
+    bridge
+        .mark_orphaned("take_corrupt_wav", "killed".to_string())
+        .expect("mark orphaned");
+    fs::write(&rec2.wav_path, vec![0u8; 64]).expect("corrupt wav on disk");
+    let corrupt_retry = bridge
+        .prepare_retry("take_corrupt_wav")
+        .expect_err("reject corrupt non-RIFF WAV on retry");
+    assert_eq!(corrupt_retry.kind(), io::ErrorKind::NotFound);
+
+    // Sanity: original delivered take's WAV is untouched.
+    assert!(rec.wav_path.exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
