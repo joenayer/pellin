@@ -447,5 +447,15 @@ fn past_dictations_refresh_caches_storage_stats_in_sync_with_rows() {
         stats.total_wav_bytes + stats.total_meta_bytes
     );
 
+    // Deleting a take and refreshing decrements cached stats in lockstep with rows.
+    store.delete_take("p-deliv").expect("delete delivered take");
+    past.refresh(&store).expect("refresh after delete");
+    assert_eq!(past.rows().len(), 1);
+    let after = past.storage_stats();
+    assert_eq!(after.total_takes, 1);
+    assert_eq!(after.delivered_takes, 0);
+    assert_eq!(after.orphaned_takes, 1);
+    assert_eq!(after.total_wav_bytes, 160);
+
     let _ = std::fs::remove_dir_all(&dir);
 }

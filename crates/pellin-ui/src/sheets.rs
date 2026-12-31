@@ -109,6 +109,10 @@ impl PastDictationsModel {
 
     /// Loads all takes from `store`, ordered newest-first (`TakeStore::list_all` order),
     /// and refreshes cached [`TakeStorageStats`] in lockstep.
+    ///
+    /// Both reads run before mutating `self` so I/O errors never leave partial state;
+    /// this model assumes single-writer desktop UI access (external concurrent mutations
+    /// between `list_all` and `storage_stats` are outside this cache's lockstep scope).
     pub fn refresh(&mut self, store: &TakeStore) -> io::Result<()> {
         let records = store.list_all()?;
         let stats = store.storage_stats()?;
