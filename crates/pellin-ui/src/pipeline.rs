@@ -5,19 +5,20 @@
 //! dictionary application (`LiveDictionary`), verbatim-first ADR-004 enforcement,
 //! clipboard/typing paste (`PasteSink`), and native UI state updates (`AppViewModel`).
 
+use std::fs;
 use std::io;
 use std::sync::Arc;
 
 use pellin_common::supervisor::Supervisor;
-use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
+use pellin_common::take_lifecycle::{has_valid_wav, TakeRecord, TakeStatus, TakeStore};
 use pellin_core::dictionary::LiveDictionary;
 use pellin_core::wav;
 
-/// Required capture sample rate for Pellin ASR pipelines (16 kHz mono PCM16).
-pub const PIPELINE_SAMPLE_RATE_HZ: u32 = 16_000;
-
 use crate::app::AppViewModel;
 use crate::platform::NativeSurfaceAdapter;
+
+/// Required capture sample rate for Pellin ASR pipelines (16 kHz mono PCM16).
+pub const PIPELINE_SAMPLE_RATE_HZ: u32 = 16_000;
 
 /// Narrow seam for decoding a persisted take (backed by `Supervisor` in production).
 pub trait DecodeExecutor {
@@ -49,7 +50,14 @@ impl DecodeExecutor for SupervisorDecodeExecutor<'_> {
         model_hint: Option<String>,
         post_decode: &dyn Fn(&str) -> String,
     ) -> io::Result<TakeRecord> {
-        if take_store.dir() != self.supervisor.store().dir() {
+        let same_dir = match (
+            fs::canonicalize(take_store.dir()),
+            fs::canonicalize(self.supervisor.store().dir()),
+        ) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => take_store.dir() == self.supervisor.store().dir(),
+        };
+        if !same_dir {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "TakeStore directory mismatch between pipeline and supervisor",
@@ -104,11 +112,9 @@ pub struct DictationPipeline {
 }
 
 impl DictationPipeline {
-    pub fn new(
-        app: AppViewModel,
-        take_store: TakeStore,
-        live_dictionary: Arc<LiveDictionary>,
-    ) -> Self {
+    /// Creates a `DictationPipeline` using the `LiveDictionary` already bound to `app.my_words()`.
+    pub fn new(app: AppViewModel, take_store: TakeStore) -> Self {
+        let live_dictionary = app.my_words().live_dictionary();
         Self {
             app,
             take_store,
@@ -207,11 +213,21 @@ impl DictationPipeline {
         adapter: &mut dyn NativeSurfaceAdapter,
     ) -> io::Result<DictationOutcome> {
         let rec = self.take_store.load_record(take_id)?;
-        if rec.status == TakeStatus::Delivered {
-            return self.paste_again(take_id, paster, adapter);
+        match rec.status {
+            TakeStatus::Delivered => return self.paste_again(take_id, paster, adapter),
+            TakeStatus::Recording | TakeStatus::PendingDecode => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "take {take_id} is still active ({:?}) and cannot be retried",
+                        rec.status
+                    ),
+                ));
+            }
+            TakeStatus::Orphaned | TakeStatus::Failed => {}
         }
-        if !rec.wav_path.is_file() {
-            let reason = format!("wav file missing: {}", rec.wav_path.display());
+        if !has_valid_wav(&rec.wav_path) {
+            let reason = format!("wav file missing or invalid: {}", rec.wav_path.display());
             let failed = self.take_store.mark_failed(take_id, reason.clone())?;
             self.app
                 .capsule_mut()
@@ -272,10 +288,33 @@ impl DictationPipeline {
         let live = Arc::clone(&self.live_dictionary);
         let post_decode = move |raw: &str| live.apply(raw);
 
-        let rec = decoder.decode_take(&self.take_store, take_id, model_hint, &post_decode)?;
+        let rec = match decoder.decode_take(&self.take_store, take_id, model_hint, &post_decode) {
+            Ok(rec) => rec,
+            Err(err) => {
+                self.app
+                    .capsule_mut()
+                    .mark_recoverable_failure(take_id, err.to_string());
+                let _ = self.app.sync_surface(adapter);
+                return Err(err);
+            }
+        };
         if rec.status == TakeStatus::Delivered {
             let raw_text = rec.raw_text.unwrap_or_default();
             let delivered_text = rec.delivered_text.unwrap_or_else(|| raw_text.clone());
+            if delivered_text.trim().is_empty() {
+                let reason = "decoded text was empty".to_string();
+                let failed = self.take_store.mark_failed(take_id, reason.clone())?;
+                self.app
+                    .capsule_mut()
+                    .mark_recoverable_failure(take_id, "No speech detected — try again");
+                self.app.refresh_past_dictations(&self.take_store)?;
+                self.app.sync_surface(adapter)?;
+                return Ok(DictationOutcome::DecodeFailed {
+                    take_id: failed.take_id,
+                    status: failed.status,
+                    error: reason,
+                });
+            }
             return self.deliver_text(
                 take_id,
                 raw_text,

@@ -19,6 +19,15 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 /// Minimum valid WAV byte length (44-byte RIFF/PCM header + at least 1 byte of audio payload).
 pub const MIN_WAV_BYTES: usize = 45;
 
+/// Upper bound for a persisted take metadata JSON file (1 MiB).
+pub const MAX_TAKE_METADATA_BYTES: usize = 1024 * 1024;
+
+/// Returns `true` when `path` is a regular file meeting `MIN_WAV_BYTES`.
+#[must_use]
+pub fn has_valid_wav(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() >= MIN_WAV_BYTES as u64)
+}
+
 /// Lifecycle state of a single dictation take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -77,8 +86,15 @@ impl TakeStore {
     }
 
     /// Creates a new `Recording` take record on disk.
+    /// Rejects duplicate `take_id`s with `AlreadyExists` so prior takes/audio are never overwritten.
     pub fn begin_recording(&self, take_id: &str) -> io::Result<TakeRecord> {
         validate_take_id(take_id)?;
+        if self.meta_path(take_id).exists() || self.wav_path(take_id).exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("take already exists: {take_id}"),
+            ));
+        }
         let rec = TakeRecord {
             take_id: take_id.to_string(),
             created_unix_ms: now_unix_ms(),
@@ -153,11 +169,10 @@ impl TakeStore {
         Ok(rec)
     }
 
-    /// Loads a single take record by ID.
+    /// Loads a single take record by ID using a bounded TOCTOU-safe read.
     pub fn load_record(&self, take_id: &str) -> io::Result<TakeRecord> {
         validate_take_id(take_id)?;
-        let bytes = fs::read(self.meta_path(take_id))?;
-        serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        read_bounded_json(&self.meta_path(take_id), MAX_TAKE_METADATA_BYTES)
     }
 
     /// Scans the store on supervisor startup and reconciles interrupted takes:
@@ -168,8 +183,7 @@ impl TakeStore {
     pub fn recover_orphans_on_startup(&self) -> io::Result<Vec<TakeRecord>> {
         let mut recovered = Vec::new();
         for rec in self.list_all()? {
-            let has_wav = fs::metadata(&rec.wav_path)
-                .is_ok_and(|m| m.is_file() && m.len() >= MIN_WAV_BYTES as u64);
+            let has_wav = has_valid_wav(&rec.wav_path);
             match rec.status {
                 TakeStatus::PendingDecode => {
                     if has_wav {
@@ -232,10 +246,7 @@ impl TakeStore {
             {
                 continue;
             }
-            match fs::read(&path).and_then(|bytes| {
-                serde_json::from_slice::<TakeRecord>(&bytes)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-            }) {
+            match read_bounded_json::<TakeRecord>(&path, MAX_TAKE_METADATA_BYTES) {
                 Ok(rec) => out.push(rec),
                 Err(err) => {
                     eprintln!(

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pellin_common::take_lifecycle::{
-    read_bounded_json, write_atomic_json, TakeRecord, TakeStatus, TakeStore,
+    has_valid_wav, read_bounded_json, write_atomic_json, TakeRecord, TakeStatus, TakeStore,
 };
 use pellin_core::decode::{list_engine_availability, Engine, EngineAvailability};
 use pellin_core::dictionary::{
@@ -50,11 +50,7 @@ impl DictationRow {
     }
 
     fn from_record(rec: TakeRecord) -> Self {
-        let audio_available = rec
-            .wav_path
-            .metadata()
-            .map(|m| m.is_file() && m.len() > 0)
-            .unwrap_or(false);
+        let audio_available = has_valid_wav(&rec.wav_path);
 
         let has_pasteable_text = rec
             .delivered_text
@@ -109,14 +105,9 @@ impl PastDictationsModel {
         SHEET_PAST_DICTATIONS
     }
 
-    /// Loads all takes from `store`, ordered newest-first (`created_unix_ms` desc, `take_id` desc).
+    /// Loads all takes from `store`, ordered newest-first (`TakeStore::list_all` order).
     pub fn refresh(&mut self, store: &TakeStore) -> io::Result<()> {
-        let mut records = store.list_all()?;
-        records.sort_by(|a, b| {
-            b.created_unix_ms
-                .cmp(&a.created_unix_ms)
-                .then_with(|| b.take_id.cmp(&a.take_id))
-        });
+        let records = store.list_all()?;
         self.rows = records.into_iter().map(DictationRow::from_record).collect();
         Ok(())
     }
@@ -169,6 +160,11 @@ impl MyWordsModel {
 
     pub fn title(&self) -> &'static str {
         SHEET_MY_WORDS
+    }
+
+    /// Returns a shared handle to the live zero-latency dictionary bound to this sheet.
+    pub fn live_dictionary(&self) -> Arc<LiveDictionary> {
+        Arc::clone(&self.live)
     }
 
     pub fn active_entries(&self) -> Vec<&DictionaryEntry> {

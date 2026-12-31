@@ -14,7 +14,7 @@ use pellin_ui::pipeline::{
     CapturedAudio, DecodeExecutor, DictationOutcome, DictationPipeline, PasteSink,
 };
 use pellin_ui::platform::HeadlessSurfaceAdapter;
-use pellin_ui::sheets::{AsrEngineChoice, DictationAction, SettingsModel};
+use pellin_ui::sheets::{AsrEngineChoice, DictationAction, SettingsModel, MAX_SETTINGS_BYTES};
 use pellin_ui::vocab::{ACTION_PASTE, ACTION_TRY_AGAIN};
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -148,8 +148,26 @@ fn settings_atomic_save_reload_and_adr004_tamper_resistance() {
     );
     assert_eq!(hardened.engine, AsrEngineChoice::CohereTranscribe2Nano);
 
-    // Directory path is rejected cleanly.
+    // Directory path, oversized JSON, and malformed JSON are rejected cleanly.
     assert!(SettingsModel::load_or_default(&dir).is_err());
+
+    let oversized_path = dir.join("oversized.json");
+    fs::write(&oversized_path, vec![b' '; MAX_SETTINGS_BYTES + 1]).expect("write oversized");
+    assert_eq!(
+        SettingsModel::load_or_default(&oversized_path)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+
+    let malformed_path = dir.join("malformed.json");
+    fs::write(&malformed_path, b"{not valid json").expect("write malformed");
+    assert_eq!(
+        SettingsModel::load_or_default(&malformed_path)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -194,7 +212,7 @@ fn build_pipeline(dir: &Path) -> (DictationPipeline, Arc<LiveDictionary>) {
     let live = Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("live dict"));
     let app = AppViewModel::new(dir.join("dictionary.json"), Arc::clone(&live)).expect("app");
     let store = TakeStore::new(dir.join("takes")).expect("take store");
-    (DictationPipeline::new(app, store, Arc::clone(&live)), live)
+    (DictationPipeline::new(app, store), live)
 }
 
 #[test]
@@ -440,6 +458,161 @@ fn pipeline_handles_decode_failure_and_paste_failure_without_losing_audio() {
             &mut adapter,
         )
         .is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pipeline_rejects_duplicate_take_id_blank_decode_and_active_retry_states() {
+    let dir = temp_dir("edge-guards");
+    let (mut pipeline, _live) = build_pipeline(&dir);
+    let mut adapter = HeadlessSurfaceAdapter::default();
+    let samples = vec![400_i16; 160];
+
+    // Zero orphans on startup keeps capsule Hidden.
+    let initial_orphans = pipeline.startup_recover(&mut adapter).expect("recover 0");
+    assert!(initial_orphans.is_empty());
+    assert_eq!(pipeline.app().capsule().phase(), &CapsulePhase::Hidden);
+
+    // First capture succeeds.
+    let mut ok_decoder = RecordingDecoder::succeed("first capture");
+    let mut paster = RecordingPaster::default();
+    let first = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "dup-1",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: false,
+            },
+            &mut ok_decoder,
+            &mut paster,
+            &mut adapter,
+        )
+        .expect("first capture");
+    assert!(matches!(first, DictationOutcome::Pasted { .. }));
+
+    // Reusing the same take_id fails with AlreadyExists and preserves prior record.
+    let dup_err = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "dup-1",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: false,
+            },
+            &mut ok_decoder,
+            &mut paster,
+            &mut adapter,
+        )
+        .unwrap_err();
+    assert_eq!(dup_err.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        pipeline
+            .take_store()
+            .load_record("dup-1")
+            .unwrap()
+            .delivered_text
+            .as_deref(),
+        Some("first capture")
+    );
+
+    // retry_take on Delivered delegates to paste_again without re-decoding.
+    let calls_before = ok_decoder.decode_calls;
+    let repasted = pipeline
+        .retry_take("dup-1", false, &mut ok_decoder, &mut paster, &mut adapter)
+        .expect("retry delivered");
+    assert!(matches!(repasted, DictationOutcome::Pasted { .. }));
+    assert_eq!(ok_decoder.decode_calls, calls_before);
+
+    // Blank/whitespace-only decode returns DecodeFailed and never invokes paster.
+    let pastes_before = paster.pasted.len();
+    let mut blank_decoder = RecordingDecoder::succeed("   \n\t  ");
+    let blank_out = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "blank-1",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: false,
+            },
+            &mut blank_decoder,
+            &mut paster,
+            &mut adapter,
+        )
+        .expect("blank decode handled");
+    assert_eq!(
+        blank_out,
+        DictationOutcome::DecodeFailed {
+            take_id: "blank-1".to_string(),
+            status: TakeStatus::Failed,
+            error: "decoded text was empty".to_string(),
+        }
+    );
+    assert_eq!(paster.pasted.len(), pastes_before);
+
+    // retry_take rejects active Recording and PendingDecode takes with InvalidInput.
+    pipeline.take_store().begin_recording("active-rec").unwrap();
+    let rec_err = pipeline
+        .retry_take(
+            "active-rec",
+            false,
+            &mut ok_decoder,
+            &mut paster,
+            &mut adapter,
+        )
+        .unwrap_err();
+    assert_eq!(rec_err.kind(), io::ErrorKind::InvalidInput);
+
+    pipeline
+        .take_store()
+        .begin_recording("active-pending")
+        .unwrap();
+    let wav_bytes = wav::encode_pcm16_mono_wav(16_000, &samples);
+    pipeline
+        .take_store()
+        .commit_audio("active-pending", &wav_bytes)
+        .unwrap();
+    let pend_err = pipeline
+        .retry_take(
+            "active-pending",
+            false,
+            &mut ok_decoder,
+            &mut paster,
+            &mut adapter,
+        )
+        .unwrap_err();
+    assert_eq!(pend_err.kind(), io::ErrorKind::InvalidInput);
+
+    // Truncated (< MIN_WAV_BYTES) WAV on an Orphaned take fails retry_take cleanly.
+    pipeline
+        .take_store()
+        .begin_recording("trunc-orphan")
+        .unwrap();
+    pipeline
+        .take_store()
+        .commit_audio("trunc-orphan", b"short")
+        .unwrap();
+    pipeline
+        .take_store()
+        .mark_orphaned("trunc-orphan", "interrupted".to_string())
+        .unwrap();
+    let trunc_out = pipeline
+        .retry_take(
+            "trunc-orphan",
+            false,
+            &mut ok_decoder,
+            &mut paster,
+            &mut adapter,
+        )
+        .expect("truncated wav handled");
+    assert!(matches!(
+        trunc_out,
+        DictationOutcome::DecodeFailed {
+            status: TakeStatus::Failed,
+            ..
+        }
+    ));
 
     let _ = fs::remove_dir_all(&dir);
 }
