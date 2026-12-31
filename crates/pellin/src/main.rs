@@ -7,6 +7,11 @@
 //!   on `Shutdown` or `stdin` EOF.
 //! - `pellin --list-engines [--models-dir <DIR>]`: Inspects on-disk ASR model
 //!   pack availability as compact JSON.
+//! - `pellin --take-stats [--takes-dir <DIR>]`: Prints read-only take count and
+//!   disk usage statistics as compact JSON without creating missing directories.
+//! - `pellin --prune-takes [--takes-dir <DIR>] [--settings <PATH>]`: Enforces the
+//!   configured `TakeRetentionPolicy` (preserving active & `Orphaned` takes) and
+//!   prints the resulting `PruneReport` as compact JSON.
 
 use std::env;
 use std::fs;
@@ -16,6 +21,9 @@ use std::process;
 use std::time::Instant;
 
 use pellin_common::supervisor::WorkerHandle;
+use pellin_common::take_lifecycle::{
+    PruneReport, TakeRetentionPolicy, TakeStorageStats, TakeStore,
+};
 use pellin_common::worker_ipc::{
     read_frame, write_frame, WorkerRequest, WorkerResponse, PROTOCOL_VERSION, WORKER_FLAG,
 };
@@ -24,6 +32,7 @@ use pellin_core::decode::{
 };
 use pellin_core::prep;
 use pellin_core::wav;
+use pellin_ui::sheets::SettingsModel;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -62,6 +71,36 @@ fn main() {
         let models_dir = resolve_models_dir(&args[1..]);
         println!("{}", format_engines_json(&models_dir));
         return;
+    }
+
+    if args.first().map(String::as_str) == Some("--take-stats") {
+        match parse_take_cli_args(&args[1..], false)
+            .and_then(|(takes_dir, _)| run_take_stats(&takes_dir))
+        {
+            Ok(stats) => {
+                println!("{}", format_take_stats_json(&stats));
+                return;
+            }
+            Err(err) => {
+                eprintln!("pellin --take-stats failed: {err}");
+                process::exit(1);
+            }
+        }
+    }
+
+    if args.first().map(String::as_str) == Some("--prune-takes") {
+        match parse_take_cli_args(&args[1..], true).and_then(|(takes_dir, settings_path)| {
+            run_prune_takes(&takes_dir, settings_path.as_deref())
+        }) {
+            Ok(report) => {
+                println!("{}", format_prune_report_json(&report));
+                return;
+            }
+            Err(err) => {
+                eprintln!("pellin --prune-takes failed: {err}");
+                process::exit(1);
+            }
+        }
     }
 
     println!(
@@ -338,6 +377,195 @@ fn resolve_models_dir(args: &[String]) -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|parent| parent.join("models")))
         .unwrap_or_else(|| PathBuf::from("models"))
+}
+
+fn parse_take_cli_args(
+    args: &[String],
+    allow_settings: bool,
+) -> io::Result<(PathBuf, Option<PathBuf>)> {
+    let mut takes_dir: Option<PathBuf> = None;
+    let mut settings_path: Option<PathBuf> = None;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--takes-dir" {
+            let val = args.get(i + 1).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--takes-dir requires a non-empty directory path",
+                )
+            })?;
+            if val.trim().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--takes-dir requires a non-empty directory path",
+                ));
+            }
+            takes_dir = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--takes-dir=") {
+            if val.trim().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--takes-dir requires a non-empty directory path",
+                ));
+            }
+            takes_dir = Some(PathBuf::from(val));
+            i += 1;
+        } else if arg == "--settings" {
+            if !allow_settings {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--settings is only supported with --prune-takes",
+                ));
+            }
+            let val = args.get(i + 1).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--settings requires a non-empty file path",
+                )
+            })?;
+            if val.trim().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--settings requires a non-empty file path",
+                ));
+            }
+            settings_path = Some(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--settings=") {
+            if !allow_settings {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--settings is only supported with --prune-takes",
+                ));
+            }
+            if val.trim().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--settings requires a non-empty file path",
+                ));
+            }
+            settings_path = Some(PathBuf::from(val));
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        }
+    }
+
+    let resolved_dir = match takes_dir {
+        Some(dir) => dir,
+        None => default_takes_dir(),
+    };
+    Ok((resolved_dir, settings_path))
+}
+
+fn default_takes_dir() -> PathBuf {
+    if let Some(dir) = env::var_os("PELLIN_TAKES_DIR") {
+        let non_empty = match dir.to_str() {
+            Some(s) => !s.trim().is_empty(),
+            None => !dir.is_empty(),
+        };
+        if non_empty {
+            return PathBuf::from(dir);
+        }
+    }
+    env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|parent| parent.join("takes")))
+        .unwrap_or_else(|| PathBuf::from("takes"))
+}
+
+fn takes_dir_exists(takes_dir: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(takes_dir) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "takes directory must not be a symlink: {}",
+                        takes_dir.display()
+                    ),
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("takes path is not a directory: {}", takes_dir.display()),
+                ));
+            }
+            Ok(true)
+        }
+    }
+}
+
+fn run_take_stats(takes_dir: &Path) -> io::Result<TakeStorageStats> {
+    if !takes_dir_exists(takes_dir)? {
+        return Ok(TakeStorageStats::default());
+    }
+    TakeStore::new(takes_dir)?.storage_stats()
+}
+
+fn run_prune_takes(takes_dir: &Path, settings_path: Option<&Path>) -> io::Result<PruneReport> {
+    let policy = match settings_path {
+        Some(path) => {
+            match fs::symlink_metadata(path) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("settings file not found: {}", path.display()),
+                    ));
+                }
+                Err(err) => return Err(err),
+                Ok(_) => {}
+            }
+            SettingsModel::load_or_default(path)?.retention
+        }
+        None => TakeRetentionPolicy::default(),
+    };
+    if !takes_dir_exists(takes_dir)? {
+        return Ok(PruneReport::default());
+    }
+    TakeStore::new(takes_dir)?.prune_takes(policy)
+}
+
+fn format_take_stats_json(stats: &TakeStorageStats) -> String {
+    let total_bytes = stats.total_bytes();
+    let TakeStorageStats {
+        total_takes,
+        delivered_takes,
+        orphaned_takes,
+        failed_takes,
+        active_takes,
+        total_wav_bytes,
+        total_meta_bytes,
+    } = *stats;
+    format!(
+        "{{\"total_takes\":{total_takes},\"delivered_takes\":{delivered_takes},\"orphaned_takes\":{orphaned_takes},\"failed_takes\":{failed_takes},\"active_takes\":{active_takes},\"total_wav_bytes\":{total_wav_bytes},\"total_meta_bytes\":{total_meta_bytes},\"total_bytes\":{total_bytes}}}"
+    )
+}
+
+fn format_prune_report_json(report: &PruneReport) -> String {
+    let PruneReport {
+        deleted_take_ids,
+        reclaimed_bytes,
+        preserved_orphaned,
+        preserved_active,
+    } = report;
+    let ids: Vec<String> = deleted_take_ids
+        .iter()
+        .map(|id| format!("\"{}\"", escape_json(id)))
+        .collect();
+    format!(
+        "{{\"deleted_take_ids\":[{}],\"reclaimed_bytes\":{reclaimed_bytes},\"preserved_orphaned\":{preserved_orphaned},\"preserved_active\":{preserved_active}}}",
+        ids.join(",")
+    )
 }
 
 fn format_engines_json(models_dir: &Path) -> String {

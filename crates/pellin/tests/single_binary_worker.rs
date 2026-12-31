@@ -340,3 +340,219 @@ fn dictation_pipeline_end_to_end_with_real_self_spawned_worker() {
     sup.shutdown_worker().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_take_stats_and_prune_takes_json_respect_settings_and_missing_dir() {
+    let dir = unique_temp_dir("cli_take_retention");
+    let missing_takes = dir.join("does-not-exist-takes");
+
+    // 1) --take-stats on a non-existent directory succeeds with zeroed stats and does NOT create it.
+    let out_missing = std::process::Command::new(pellin_bin())
+        .args(["--take-stats", "--takes-dir"])
+        .arg(&missing_takes)
+        .output()
+        .expect("run --take-stats on missing dir");
+    assert!(
+        out_missing.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_missing.stderr)
+    );
+    let missing_stdout = String::from_utf8_lossy(&out_missing.stdout);
+    assert!(missing_stdout.contains(r#""total_takes":0"#));
+    assert!(missing_stdout.contains(r#""total_bytes":0"#));
+    assert!(
+        !missing_takes.exists(),
+        "--take-stats must not create missing takes directory"
+    );
+
+    // 1b) --prune-takes on a non-existent directory succeeds with an empty report and does NOT create it.
+    let out_prune_missing = std::process::Command::new(pellin_bin())
+        .args(["--prune-takes", "--takes-dir"])
+        .arg(&missing_takes)
+        .output()
+        .expect("run --prune-takes on missing dir");
+    assert!(
+        out_prune_missing.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_prune_missing.stderr)
+    );
+    let prune_missing_stdout = String::from_utf8_lossy(&out_prune_missing.stdout);
+    assert!(prune_missing_stdout.contains(r#""deleted_take_ids":[]"#));
+    assert!(prune_missing_stdout.contains(r#""reclaimed_bytes":0"#));
+    assert!(prune_missing_stdout.contains(r#""preserved_orphaned":0"#));
+    assert!(prune_missing_stdout.contains(r#""preserved_active":0"#));
+    assert!(
+        !missing_takes.exists(),
+        "--prune-takes must not create missing takes directory"
+    );
+
+    // 2) Populate 3 delivered takes + 1 orphaned take and a custom settings.json (max_delivered = 1).
+    let takes_dir = dir.join("takes");
+    let store = TakeStore::new(&takes_dir).unwrap();
+    let mut wav = vec![0u8; 200];
+    wav[0..4].copy_from_slice(b"RIFF");
+    wav[8..12].copy_from_slice(b"WAVE");
+
+    for id in ["cli-d1", "cli-d2", "cli-d3"] {
+        store.begin_recording(id).unwrap();
+        store.commit_audio(id, &wav).unwrap();
+        store.mark_delivered(id, "hi".into(), "Hi.".into()).unwrap();
+    }
+    store.begin_recording("cli-orphan").unwrap();
+    store.commit_audio("cli-orphan", &wav).unwrap();
+    store
+        .mark_orphaned("cli-orphan", "worker crash".into())
+        .unwrap();
+
+    // 2b) PELLIN_TAKES_DIR env fallback works when --takes-dir is omitted.
+    let out_env = std::process::Command::new(pellin_bin())
+        .arg("--take-stats")
+        .env("PELLIN_TAKES_DIR", &takes_dir)
+        .output()
+        .expect("run --take-stats via PELLIN_TAKES_DIR");
+    assert!(out_env.status.success());
+    let env_stdout = String::from_utf8_lossy(&out_env.stdout);
+    assert!(env_stdout.contains(r#""total_takes":4"#));
+    assert!(env_stdout.contains(r#""total_wav_bytes":800"#));
+
+    let out_before = std::process::Command::new(pellin_bin())
+        .args(["--take-stats", "--takes-dir"])
+        .arg(&takes_dir)
+        .output()
+        .expect("run --take-stats");
+    assert!(out_before.status.success());
+    let before_stdout = String::from_utf8_lossy(&out_before.stdout);
+    assert!(before_stdout.contains(r#""total_takes":4"#));
+    assert!(before_stdout.contains(r#""delivered_takes":3"#));
+    assert!(before_stdout.contains(r#""orphaned_takes":1"#));
+    assert!(before_stdout.contains(r#""total_wav_bytes":800"#));
+
+    let settings_path = dir.join("settings.json");
+    let mut settings = pellin_ui::sheets::SettingsModel::default();
+    settings.set_retention(pellin_common::take_lifecycle::TakeRetentionPolicy {
+        max_delivered: 1,
+        max_failed: 5,
+        max_total_wav_bytes: None,
+    });
+    settings.save_atomic(&settings_path).unwrap();
+
+    // 2c) Fail-fast checks: missing flag values, unknown flags, --settings on --take-stats,
+    // missing --settings file, corrupt --settings file, and non-directory --takes-dir.
+    let missing_settings = dir.join("does-not-exist-settings.json");
+    let corrupt_settings = dir.join("corrupt-settings.json");
+    std::fs::write(&corrupt_settings, b"{not valid json").unwrap();
+    let regular_file = dir.join("not-a-dir");
+    std::fs::write(&regular_file, b"hello").unwrap();
+
+    let failing_invocations: Vec<Vec<std::ffi::OsString>> = vec![
+        vec!["--prune-takes".into(), "--takes-dir".into()],
+        vec!["--prune-takes".into(), "--takes-dir=".into()],
+        vec!["--prune-takes".into(), "--settings".into()],
+        vec!["--take-stats".into(), "--unknown-flag".into()],
+        vec![
+            "--take-stats".into(),
+            "--takes-dir".into(),
+            takes_dir.as_os_str().to_os_string(),
+            "--settings".into(),
+            settings_path.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--prune-takes".into(),
+            "--takes-dir".into(),
+            takes_dir.as_os_str().to_os_string(),
+            "--settings".into(),
+            missing_settings.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--prune-takes".into(),
+            "--takes-dir".into(),
+            takes_dir.as_os_str().to_os_string(),
+            "--settings".into(),
+            corrupt_settings.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--take-stats".into(),
+            "--takes-dir".into(),
+            regular_file.as_os_str().to_os_string(),
+        ],
+    ];
+    for args in failing_invocations {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("run failing CLI invocation");
+        assert!(
+            !out.status.success(),
+            "expected non-zero exit for args={args:?}, stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            !out.stderr.is_empty(),
+            "expected non-empty stderr for args={args:?}"
+        );
+    }
+
+    // 3) --prune-takes with --settings evicts 2 delivered takes while preserving the orphan.
+    let out_prune = std::process::Command::new(pellin_bin())
+        .args(["--prune-takes", "--takes-dir"])
+        .arg(&takes_dir)
+        .arg("--settings")
+        .arg(&settings_path)
+        .output()
+        .expect("run --prune-takes");
+    assert!(
+        out_prune.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_prune.stderr)
+    );
+    let prune_stdout = String::from_utf8_lossy(&out_prune.stdout);
+    assert!(prune_stdout.contains(r#""preserved_orphaned":1"#));
+    assert!(prune_stdout.contains(r#""preserved_active":0"#));
+    assert!(
+        !prune_stdout.contains("cli-orphan"),
+        "orphan must not appear in deleted_take_ids: {prune_stdout}"
+    );
+    let deleted_start = prune_stdout
+        .find(r#""deleted_take_ids":["#)
+        .expect("deleted_take_ids key")
+        + r#""deleted_take_ids":["#.len();
+    let deleted_end = prune_stdout[deleted_start..]
+        .find(']')
+        .expect("closing bracket")
+        + deleted_start;
+    let deleted_slice = &prune_stdout[deleted_start..deleted_end];
+    let deleted_count = deleted_slice.split(',').filter(|s| !s.is_empty()).count();
+    assert_eq!(
+        deleted_count, 2,
+        "expected exactly 2 evicted delivered takes, got: {deleted_slice}"
+    );
+    let reclaimed_start = prune_stdout
+        .find(r#""reclaimed_bytes":"#)
+        .expect("reclaimed_bytes key")
+        + r#""reclaimed_bytes":"#.len();
+    let reclaimed_end = prune_stdout[reclaimed_start..]
+        .find(',')
+        .expect("comma after reclaimed_bytes")
+        + reclaimed_start;
+    let reclaimed: u64 = prune_stdout[reclaimed_start..reclaimed_end]
+        .parse()
+        .expect("parse reclaimed_bytes");
+    assert!(
+        reclaimed >= 400,
+        "expected >= 400 reclaimed bytes for 2x200B WAV + metadata, got {reclaimed}"
+    );
+
+    let out_after = std::process::Command::new(pellin_bin())
+        .args(["--take-stats", "--takes-dir"])
+        .arg(&takes_dir)
+        .output()
+        .expect("run --take-stats after prune");
+    assert!(out_after.status.success());
+    let after_stdout = String::from_utf8_lossy(&out_after.stdout);
+    assert!(after_stdout.contains(r#""total_takes":2"#));
+    assert!(after_stdout.contains(r#""delivered_takes":1"#));
+    assert!(after_stdout.contains(r#""orphaned_takes":1"#));
+    assert!(after_stdout.contains(r#""total_wav_bytes":400"#));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
