@@ -373,3 +373,155 @@ fn take_bridge_round2_guards_missing_delivered_corrupt_wav_and_invalid_id() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn take_bridge_postprocess_parity_fallback_strings_and_missing_wav_blank_branch() {
+    let dir = temp_dir("pellin_android_slice12_parity");
+    let bridge = AndroidTakeBridge::open(&dir).expect("open take bridge");
+    let mut dict =
+        AndroidDictionaryBridge::open(dir.join("dictionary.json")).expect("open dictionary");
+    let id = dict
+        .stage_candidate("pell in", "Pellin")
+        .expect("stage word");
+    dict.approve_staged(&id).expect("approve word");
+
+    let mut settings =
+        AndroidSettingsBridge::open(dir.join("settings.json")).expect("open settings");
+    settings.set_cleanup_opt_in(true).expect("enable cleanup");
+
+    let samples = vec![99i16; 160];
+
+    // 1) Non-AI app with cleanup_opt_in=true runs deterministic cleanup + dictionary.
+    bridge
+        .commit_pcm16_mono_audio("take_clean", SAMPLE_RATE, &samples)
+        .expect("commit clean take");
+    let cleaned = bridge
+        .complete_take_with_postprocess(
+            "take_clean",
+            "um ship ship pell in",
+            &dict,
+            &settings,
+            false,
+        )
+        .expect("complete with cleanup");
+    assert_eq!(cleaned.status, TakeStatus::Delivered);
+    assert_eq!(cleaned.delivered_text.as_deref(), Some("Ship Pellin."));
+
+    // 2) AI app blocks cleanup even with cleanup_opt_in=true (ADR-004).
+    bridge
+        .commit_pcm16_mono_audio("take_ai", SAMPLE_RATE, &samples)
+        .expect("commit ai take");
+    let ai_verbatim = bridge
+        .complete_take_with_postprocess("take_ai", "um ship ship pell in", &dict, &settings, true)
+        .expect("complete in ai app");
+    assert_eq!(ai_verbatim.status, TakeStatus::Delivered);
+    assert_eq!(
+        ai_verbatim.delivered_text.as_deref(),
+        Some("um ship ship Pellin")
+    );
+
+    // 3) PendingDecode take with deleted WAV receiving blank transcript marks Failed (not Orphaned).
+    let missing_rec = bridge
+        .commit_pcm16_mono_audio("take_blank_no_wav", SAMPLE_RATE, &samples)
+        .expect("commit missing-wav take");
+    fs::remove_file(&missing_rec.wav_path).expect("delete wav before decode completes");
+    let blank_err = bridge
+        .complete_take_with_dictionary("take_blank_no_wav", "   ", &dict)
+        .expect_err("blank transcript returns InvalidInput");
+    assert_eq!(blank_err.kind(), io::ErrorKind::InvalidInput);
+
+    // 4) PendingDecode take with no text/error shows "Decoding…" fallback in export JSON,
+    // and Delivered rows expose "Paste again" (never "Deliver").
+    bridge
+        .commit_pcm16_mono_audio("take_pending", SAMPLE_RATE, &samples)
+        .expect("commit pending take");
+
+    let json = bridge
+        .export_past_dictations_json()
+        .expect("export past dictations");
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).expect("valid json");
+
+    let clean_row = rows
+        .iter()
+        .find(|r| r["take_id"] == "take_clean")
+        .expect("clean row");
+    assert_eq!(clean_row["action_label"], "Paste again");
+    assert_eq!(clean_row["text"], "Ship Pellin.");
+
+    let pending_row = rows
+        .iter()
+        .find(|r| r["take_id"] == "take_pending")
+        .expect("pending row");
+    assert_eq!(pending_row["text"], "Decoding…");
+    assert!(pending_row["action_label"].is_null());
+
+    let missing_row = rows
+        .iter()
+        .find(|r| r["take_id"] == "take_blank_no_wav")
+        .expect("missing wav row");
+    assert_eq!(missing_row["status"], "failed");
+    assert_eq!(
+        missing_row["text"],
+        "asr returned blank transcript and WAV audio is missing"
+    );
+    assert_eq!(missing_row["audio_available"], false);
+    assert!(missing_row["action_label"].is_null());
+
+    // 5) Verify all remaining export_past_dictations_json fallback strings when
+    // delivered_text/raw_text/last_error are all absent (Recording, Orphaned, Delivered, Failed).
+    let store = pellin_common::take_lifecycle::TakeStore::new(&dir).expect("open store");
+    store
+        .begin_recording("take_fallback_recording")
+        .expect("begin recording");
+    for (id, status_str) in [
+        ("take_fallback_orphaned", "orphaned"),
+        ("take_fallback_delivered", "delivered"),
+        ("take_fallback_failed", "failed"),
+    ] {
+        let wav_path = dir.join(format!("{id}.wav"));
+        let meta_path = dir.join(format!("{id}.json"));
+        let meta = serde_json::json!({
+            "take_id": id,
+            "created_unix_ms": 1_700_000_000_000_u64,
+            "status": status_str,
+            "wav_path": wav_path,
+            "raw_text": null,
+            "delivered_text": null,
+            "last_error": null,
+            "attempts": 0
+        });
+        fs::write(&meta_path, serde_json::to_string(&meta).unwrap()).expect("write meta");
+    }
+
+    let fallback_json = bridge
+        .export_past_dictations_json()
+        .expect("export fallback rows");
+    let fallback_rows: Vec<serde_json::Value> =
+        serde_json::from_str(&fallback_json).expect("valid fallback json");
+
+    let rec_row = fallback_rows
+        .iter()
+        .find(|r| r["take_id"] == "take_fallback_recording")
+        .expect("recording fallback row");
+    assert_eq!(rec_row["text"], "Recording…");
+
+    let orph_row = fallback_rows
+        .iter()
+        .find(|r| r["take_id"] == "take_fallback_orphaned")
+        .expect("orphaned fallback row");
+    assert_eq!(orph_row["text"], "Audio saved — ready to try again");
+
+    let deliv_row = fallback_rows
+        .iter()
+        .find(|r| r["take_id"] == "take_fallback_delivered")
+        .expect("delivered fallback row");
+    assert_eq!(deliv_row["text"], "");
+
+    let fail_row = fallback_rows
+        .iter()
+        .find(|r| r["take_id"] == "take_fallback_failed")
+        .expect("failed fallback row");
+    assert_eq!(fail_row["text"], "Take failed");
+
+    let _ = fs::remove_dir_all(&dir);
+}

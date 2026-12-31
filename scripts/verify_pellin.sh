@@ -9,7 +9,7 @@ cargo fmt --all -- --check
 
 echo "==> [2/5] Running Clippy on Linux-buildable core crates (-D warnings)..."
 cargo clippy -p pellin-common --all-targets -- -D warnings
-cargo clippy -p pellin-core --test dictionary_unit --test wav_and_availability_unit --bin dict_corpus_check -- -D warnings
+cargo clippy -p pellin-core --test dictionary_unit --test wav_and_availability_unit --test postprocess_unit --bin dict_corpus_check -- -D warnings
 cargo clippy -p pellin-ui --all-targets -- -D warnings
 cargo clippy -p pellin-android-ffi --all-targets -- -D warnings
 cargo clippy -p pellin --all-targets -- -D warnings
@@ -19,6 +19,7 @@ cargo test -p pellin-common
 cargo test -p pellin-core --lib
 cargo test -p pellin-core --test dictionary_unit
 cargo test -p pellin-core --test wav_and_availability_unit
+cargo test -p pellin-core --test postprocess_unit
 cargo test -p pellin-ui
 cargo test -p pellin-android-ffi
 cargo test -p pellin

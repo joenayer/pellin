@@ -41,6 +41,10 @@ impl AndroidDictionaryBridge {
         self.live.apply(text)
     }
 
+    pub(crate) fn live_dictionary(&self) -> &LiveDictionary {
+        &self.live
+    }
+
     /// Number of `Active` rules currently loaded.
     pub fn active_count(&self) -> usize {
         self.store

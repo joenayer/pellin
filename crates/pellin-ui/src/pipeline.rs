@@ -12,6 +12,7 @@ use std::sync::Arc;
 use pellin_common::supervisor::Supervisor;
 use pellin_common::take_lifecycle::{has_valid_wav, TakeRecord, TakeStatus, TakeStore};
 use pellin_core::dictionary::LiveDictionary;
+use pellin_core::postprocess::{postprocess_transcript, PostprocessOptions};
 use pellin_core::wav;
 
 use crate::app::AppViewModel;
@@ -284,9 +285,13 @@ impl DictationPipeline {
         self.app.sync_surface(adapter)?;
 
         let model_hint = Some(self.app.settings().engine.config_id().to_string());
-        let cleanup_eligible = self.app.settings().effective_cleanup(target_is_ai_app);
+        let opts = PostprocessOptions {
+            cleanup_opt_in: self.app.settings().cleanup_opt_in,
+            target_is_ai_app,
+        };
+        let cleanup_eligible = opts.cleanup_enabled();
         let live = Arc::clone(&self.live_dictionary);
-        let post_decode = move |raw: &str| live.apply(raw);
+        let post_decode = move |raw: &str| postprocess_transcript(raw, &live, opts).text;
 
         let rec = match decoder.decode_take(&self.take_store, take_id, model_hint, &post_decode) {
             Ok(rec) => rec,
@@ -301,17 +306,26 @@ impl DictationPipeline {
         if rec.status == TakeStatus::Delivered {
             let raw_text = rec.raw_text.unwrap_or_default();
             let delivered_text = rec.delivered_text.unwrap_or_else(|| raw_text.clone());
-            if delivered_text.trim().is_empty() {
-                let reason = "decoded text was empty".to_string();
-                let failed = self.take_store.mark_failed(take_id, reason.clone())?;
+            if raw_text.trim().is_empty() || delivered_text.trim().is_empty() {
+                let (updated, reason) = if has_valid_wav(&rec.wav_path) {
+                    let reason =
+                        "asr returned blank transcript; audio preserved for Try again".to_string();
+                    let orphaned = self.take_store.mark_orphaned(take_id, reason.clone())?;
+                    (orphaned, reason)
+                } else {
+                    let reason =
+                        "asr returned blank transcript and WAV audio is missing".to_string();
+                    let failed = self.take_store.mark_failed(take_id, reason.clone())?;
+                    (failed, reason)
+                };
                 self.app
                     .capsule_mut()
                     .mark_recoverable_failure(take_id, "No speech detected — try again");
                 self.app.refresh_past_dictations(&self.take_store)?;
                 self.app.sync_surface(adapter)?;
                 return Ok(DictationOutcome::DecodeFailed {
-                    take_id: failed.take_id,
-                    status: failed.status,
+                    take_id: updated.take_id,
+                    status: updated.status,
                     error: reason,
                 });
             }

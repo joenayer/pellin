@@ -13,10 +13,12 @@ use std::sync::{Mutex, MutexGuard};
 pub use pellin_common::take_lifecycle::MIN_WAV_BYTES;
 use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
 use pellin_core::decode::SAMPLE_RATE;
+use pellin_core::postprocess::{postprocess_transcript, PostprocessOptions};
 use pellin_core::wav::encode_pcm16_mono_wav;
 use serde::Serialize;
 
 use crate::dictionary_bridge::AndroidDictionaryBridge;
+use crate::engine_bridge::AndroidSettingsBridge;
 
 /// Maximum WAV payload accepted by the Android bridge (64 MiB).
 pub const MAX_WAV_BYTES: usize = 64 * 1024 * 1024;
@@ -145,7 +147,7 @@ impl AndroidTakeBridge {
     }
 
     /// Applies the live zero-latency dictionary to `raw_text` for a `PendingDecode` take
-    /// and transitions it to `Delivered`.
+    /// (verbatim-first, zero cleanup) and transitions it to `Delivered`.
     ///
     /// - Returns `NotFound` when `take_id` does not exist.
     /// - Returns `InvalidInput` without mutating state if the take is not in `PendingDecode`
@@ -159,6 +161,39 @@ impl AndroidTakeBridge {
         raw_text: &str,
         dictionary: &AndroidDictionaryBridge,
     ) -> io::Result<TakeRecord> {
+        self.complete_take_with_options(
+            take_id,
+            raw_text,
+            dictionary,
+            PostprocessOptions::default(),
+        )
+    }
+
+    /// Runs the shared desktop/Android ADR-003 + ADR-004 post-decode pipeline (optional
+    /// deterministic cleanup blocked in AI apps + 0 ms `LiveDictionary`) on a
+    /// `PendingDecode` take and transitions it to `Delivered`.
+    pub fn complete_take_with_postprocess(
+        &self,
+        take_id: &str,
+        raw_text: &str,
+        dictionary: &AndroidDictionaryBridge,
+        settings: &AndroidSettingsBridge,
+        target_is_ai_app: bool,
+    ) -> io::Result<TakeRecord> {
+        let opts = PostprocessOptions {
+            cleanup_opt_in: settings.settings().cleanup_opt_in,
+            target_is_ai_app,
+        };
+        self.complete_take_with_options(take_id, raw_text, dictionary, opts)
+    }
+
+    fn complete_take_with_options(
+        &self,
+        take_id: &str,
+        raw_text: &str,
+        dictionary: &AndroidDictionaryBridge,
+        opts: PostprocessOptions,
+    ) -> io::Result<TakeRecord> {
         let _guard = self.lock_ops();
         let rec = self.store.load_record(take_id)?;
         if rec.status != TakeStatus::PendingDecode {
@@ -171,7 +206,7 @@ impl AndroidTakeBridge {
             ));
         }
 
-        let final_text = dictionary.apply_text(raw_text);
+        let final_text = postprocess_transcript(raw_text, dictionary.live_dictionary(), opts).text;
         if raw_text.trim().is_empty() || final_text.trim().is_empty() {
             if has_valid_riff_wav(&rec.wav_path) {
                 self.store.mark_orphaned(
