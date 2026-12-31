@@ -580,18 +580,25 @@ pub fn write_atomic_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()>
     write_atomic_exclusive(path, &payload)
 }
 
-/// Opens `path` once, verifies it is a regular file within `max_bytes`, reads at most
-/// `max_bytes + 1` bytes (TOCTOU-safe), and deserializes JSON into `T`.
+/// Rejects symlinks and non-regular files (`InvalidInput`), opens `path` once,
+/// verifies the opened file matches pre-open metadata on Unix (`(dev, ino)` TOCTOU
+/// guard) and stays within `max_bytes`, reads at most `max_bytes + 1` bytes, and
+/// deserializes JSON into `T`.
 pub fn read_bounded_json<T: DeserializeOwned>(path: &Path, max_bytes: usize) -> io::Result<T> {
-    let file = File::open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
+    let pre_meta = fs::symlink_metadata(path)?;
+    if pre_meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("json path must not be a symlink: {}", path.display()),
+        ));
+    }
+    if !pre_meta.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("path is not a regular file: {}", path.display()),
         ));
     }
-    if meta.len() > max_bytes as u64 {
+    if pre_meta.len() > max_bytes as u64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -600,6 +607,9 @@ pub fn read_bounded_json<T: DeserializeOwned>(path: &Path, max_bytes: usize) -> 
             ),
         ));
     }
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    verify_opened_json_file(path, &pre_meta, &meta, max_bytes)?;
     let cap = usize::try_from(meta.len()).unwrap_or(0).min(max_bytes);
     let mut buf = Vec::with_capacity(cap);
     file.take((max_bytes as u64).saturating_add(1))
@@ -614,6 +624,40 @@ pub fn read_bounded_json<T: DeserializeOwned>(path: &Path, max_bytes: usize) -> 
         ));
     }
     serde_json::from_slice(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn verify_opened_json_file(
+    path: &Path,
+    _pre_meta: &fs::Metadata,
+    open_meta: &fs::Metadata,
+    max_bytes: usize,
+) -> io::Result<()> {
+    if !open_meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("path is not a regular file: {}", path.display()),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (_pre_meta.dev(), _pre_meta.ino()) != (open_meta.dev(), open_meta.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("json file changed during open: {}", path.display()),
+            ));
+        }
+    }
+    if open_meta.len() > max_bytes as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "json file exceeds maximum size ({max_bytes} bytes): {}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Atomically writes `bytes` to `path` via an exclusive sibling temp file + `sync_all` + rename.
@@ -691,4 +735,40 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_opened_json_file_rejects_dev_ino_mismatch() {
+        let dir = std::env::temp_dir().join(format!(
+            "pellin_json_toctou_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file_a = dir.join("a.json");
+        let file_b = dir.join("b.json");
+        fs::write(&file_a, b"{}").unwrap();
+        fs::write(&file_b, b"{}").unwrap();
+
+        let pre_meta = fs::symlink_metadata(&file_a).unwrap();
+        let open_meta = File::open(&file_b).unwrap().metadata().unwrap();
+        let err = verify_opened_json_file(&file_a, &pre_meta, &open_meta, 1024)
+            .expect_err("swapped inode must be rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("changed during open"));
+
+        let same_open = File::open(&file_a).unwrap().metadata().unwrap();
+        verify_opened_json_file(&file_a, &pre_meta, &same_open, 1024)
+            .expect("matching inode must succeed");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
