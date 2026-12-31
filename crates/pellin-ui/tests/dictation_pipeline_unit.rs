@@ -545,8 +545,8 @@ fn pipeline_rejects_duplicate_take_id_blank_decode_and_active_retry_states() {
         blank_out,
         DictationOutcome::DecodeFailed {
             take_id: "blank-1".to_string(),
-            status: TakeStatus::Failed,
-            error: "decoded text was empty".to_string(),
+            status: TakeStatus::Orphaned,
+            error: "asr returned blank transcript; audio preserved for Try again".to_string(),
         }
     );
     assert_eq!(paster.pasted.len(), pastes_before);
@@ -613,6 +613,153 @@ fn pipeline_rejects_duplicate_take_id_blank_decode_and_active_retry_states() {
             ..
         }
     ));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pipeline_runs_cleanup_opt_in_for_non_ai_app_and_blocks_in_ai_app() {
+    let dir = temp_dir("postprocess_parity");
+    let takes_dir = dir.join("takes");
+    let dict_path = dir.join("dictionary.json");
+    let live = Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty live"));
+    let app = AppViewModel::new(&dict_path, live).expect("open app");
+    let store = TakeStore::new(&takes_dir).expect("open store");
+    let mut pipeline = DictationPipeline::new(app, store);
+
+    let id = pipeline
+        .app_mut()
+        .my_words_mut()
+        .stage_candidate("pell in", "Pellin", false, true)
+        .expect("stage");
+    pipeline
+        .app_mut()
+        .my_words_mut()
+        .approve_staged(&id)
+        .expect("approve");
+    pipeline.app_mut().settings_mut().set_cleanup_opt_in(true);
+
+    let samples = vec![800_i16; 320];
+    let mut adapter = HeadlessSurfaceAdapter::default();
+
+    // Non-AI app with cleanup_opt_in=true cleans fillers/duplicates and applies dictionary.
+    let mut decoder_clean = RecordingDecoder::succeed("um ship ship pell in");
+    let mut paster_clean = RecordingPaster::default();
+    let outcome_clean = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "take-clean-1",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: false,
+            },
+            &mut decoder_clean,
+            &mut paster_clean,
+            &mut adapter,
+        )
+        .expect("process clean take");
+    assert_eq!(
+        outcome_clean,
+        DictationOutcome::Pasted {
+            take_id: "take-clean-1".to_string(),
+            raw_text: "um ship ship pell in".to_string(),
+            delivered_text: "Ship Pellin.".to_string(),
+            cleanup_eligible: true,
+        }
+    );
+
+    // AI app with cleanup_opt_in=true blocks cleanup and stays verbatim + dictionary.
+    let mut decoder_ai = RecordingDecoder::succeed("um ship ship pell in");
+    let mut paster_ai = RecordingPaster::default();
+    let outcome_ai = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "take-ai-1",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: true,
+            },
+            &mut decoder_ai,
+            &mut paster_ai,
+            &mut adapter,
+        )
+        .expect("process ai take");
+    assert_eq!(
+        outcome_ai,
+        DictationOutcome::Pasted {
+            take_id: "take-ai-1".to_string(),
+            raw_text: "um ship ship pell in".to_string(),
+            delivered_text: "um ship ship Pellin".to_string(),
+            cleanup_eligible: false,
+        }
+    );
+
+    // All-filler input with cleanup_opt_in=true and intact WAV transitions to Orphaned
+    // (preserving audio for one-tap Try again, matching Android take_bridge parity).
+    let mut decoder_fillers = RecordingDecoder::succeed("um uh er");
+    let mut paster_fillers = RecordingPaster::default();
+    let outcome_fillers = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "take-fillers-1",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: false,
+            },
+            &mut decoder_fillers,
+            &mut paster_fillers,
+            &mut adapter,
+        )
+        .expect("process all-filler take");
+    assert_eq!(
+        outcome_fillers,
+        DictationOutcome::DecodeFailed {
+            take_id: "take-fillers-1".to_string(),
+            status: TakeStatus::Orphaned,
+            error: "asr returned blank transcript; audio preserved for Try again".to_string(),
+        }
+    );
+    assert!(paster_fillers.pasted.is_empty());
+
+    // All-filler input when WAV disappears before completion transitions to Failed.
+    struct DeletingBlankDecoder;
+    impl DecodeExecutor for DeletingBlankDecoder {
+        fn decode_take(
+            &mut self,
+            take_store: &TakeStore,
+            take_id: &str,
+            _model_hint: Option<String>,
+            post_decode: &dyn Fn(&str) -> String,
+        ) -> io::Result<TakeRecord> {
+            let rec = take_store.load_record(take_id)?;
+            let _ = fs::remove_file(&rec.wav_path);
+            let raw = "um uh er".to_string();
+            let delivered = post_decode(&raw);
+            take_store.mark_delivered(take_id, raw, delivered)
+        }
+    }
+    let mut deleting_decoder = DeletingBlankDecoder;
+    let outcome_missing_wav = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "take-fillers-no-wav",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: false,
+            },
+            &mut deleting_decoder,
+            &mut paster_fillers,
+            &mut adapter,
+        )
+        .expect("process missing-wav all-filler take");
+    assert_eq!(
+        outcome_missing_wav,
+        DictationOutcome::DecodeFailed {
+            take_id: "take-fillers-no-wav".to_string(),
+            status: TakeStatus::Failed,
+            error: "asr returned blank transcript and WAV audio is missing".to_string(),
+        }
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

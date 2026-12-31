@@ -13,6 +13,7 @@ pub mod decode;
 pub mod dictionary;
 pub mod formatting;
 pub mod guard;
+pub mod postprocess;
 pub mod prep;
 pub(crate) mod pyutil;
 pub mod wav;
