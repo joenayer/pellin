@@ -10,7 +10,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use pellin_common::take_lifecycle::{read_bounded_json, write_atomic_json};
+use pellin_common::take_lifecycle::{read_bounded_json, write_atomic_json, TakeRetentionPolicy};
 use pellin_core::decode::Engine;
 use serde::{Deserialize, Serialize};
 
@@ -100,6 +100,9 @@ pub struct AndroidSettings {
     /// Optional cleanup toggle; defaults to `false` and is always ignored in AI apps.
     #[serde(default)]
     pub cleanup_opt_in: bool,
+    /// Bounded take retention policy (`Delivered`/`Failed` caps); defaults to `TakeRetentionPolicy::default()`.
+    #[serde(default)]
+    pub retention: TakeRetentionPolicy,
     /// Verbatim first, always (non-negotiable ADR-004 invariant).
     #[serde(skip, default = "default_true")]
     verbatim_first: bool,
@@ -117,6 +120,7 @@ impl Default for AndroidSettings {
         Self {
             engine: AndroidEngineChoice::ParakeetV2,
             cleanup_opt_in: false,
+            retention: TakeRetentionPolicy::default(),
             verbatim_first: true,
             attached_numbers_only: true,
         }
@@ -157,6 +161,7 @@ impl AndroidSettings {
 struct AndroidSettingsExport {
     engine: AndroidEngineChoice,
     cleanup_opt_in: bool,
+    retention: TakeRetentionPolicy,
     verbatim_first: bool,
     attached_numbers_only: bool,
 }
@@ -214,6 +219,34 @@ impl AndroidSettingsBridge {
         Ok(())
     }
 
+    /// Persists a new [`TakeRetentionPolicy`] atomically before updating in-memory state.
+    pub fn set_retention(&mut self, retention: TakeRetentionPolicy) -> io::Result<()> {
+        let mut next = self.settings.clone();
+        next.retention = retention;
+        next.normalize_invariants();
+        write_atomic_json(&self.path, &next)?;
+        self.settings = next;
+        Ok(())
+    }
+
+    /// Deserializes a full or partial JSON [`TakeRetentionPolicy`] (inheriting defaults for
+    /// omitted fields via `#[serde(default)]`) and persists it atomically for Kotlin/JNI callers.
+    pub fn set_retention_from_json(
+        &mut self,
+        policy_json: &str,
+    ) -> io::Result<TakeRetentionPolicy> {
+        if policy_json.len() > MAX_ANDROID_SETTINGS_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "policy_json exceeds maximum allowed size",
+            ));
+        }
+        let policy: TakeRetentionPolicy = serde_json::from_str(policy_json)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+        self.set_retention(policy)?;
+        Ok(policy)
+    }
+
     /// Returns whether optional cleanup should run for the active target app (ADR-004).
     #[must_use]
     pub fn effective_cleanup(&self, target_is_ai_app: bool) -> bool {
@@ -225,6 +258,7 @@ impl AndroidSettingsBridge {
         let dto = AndroidSettingsExport {
             engine: self.settings.engine,
             cleanup_opt_in: self.settings.cleanup_opt_in,
+            retention: self.settings.retention,
             verbatim_first: self.settings.verbatim_first(),
             attached_numbers_only: self.settings.attached_numbers_only(),
         };

@@ -10,7 +10,9 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-pub use pellin_common::take_lifecycle::{PruneReport, TakeRetentionPolicy, MIN_WAV_BYTES};
+pub use pellin_common::take_lifecycle::{
+    PruneReport, TakeRetentionPolicy, TakeStorageStats, MIN_WAV_BYTES,
+};
 use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
 use pellin_core::decode::SAMPLE_RATE;
 use pellin_core::postprocess::{postprocess_transcript, PostprocessOptions};
@@ -416,6 +418,19 @@ impl AndroidTakeBridge {
         let policy: TakeRetentionPolicy = serde_json::from_str(policy_json)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
         self.prune_takes_json(policy)
+    }
+
+    /// Computes a read-only storage and status summary across all valid takes on disk.
+    pub fn storage_stats(&self) -> io::Result<TakeStorageStats> {
+        let _guard = self.lock_ops();
+        self.store.storage_stats()
+    }
+
+    /// Computes [`Self::storage_stats`] and serializes it as JSON for Android Kotlin/JNI callers.
+    pub fn storage_stats_json(&self) -> io::Result<String> {
+        let stats = self.storage_stats()?;
+        serde_json::to_string(&stats)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
 }
 

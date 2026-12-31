@@ -636,3 +636,74 @@ fn take_bridge_delete_and_prune_parity_with_json_report() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_settings_retention_and_take_storage_stats_parity() {
+    let dir = temp_dir("android_retention_settings_stats");
+    let settings_path = dir.join("settings.json");
+
+    // 1) AndroidSettingsBridge defaults retention and persists partial JSON updates atomically.
+    let mut settings_bridge = AndroidSettingsBridge::open(&settings_path).expect("open settings");
+    assert_eq!(
+        settings_bridge.settings().retention,
+        pellin_common::take_lifecycle::TakeRetentionPolicy::default()
+    );
+
+    let applied = settings_bridge
+        .set_retention_from_json(r#"{"max_delivered": 1}"#)
+        .expect("set retention from partial json");
+    assert_eq!(applied.max_delivered, 1);
+    assert_eq!(
+        applied.max_failed,
+        pellin_common::take_lifecycle::TakeRetentionPolicy::default().max_failed
+    );
+
+    let exported: serde_json::Value = serde_json::from_str(
+        &settings_bridge
+            .export_settings_json()
+            .expect("export settings json"),
+    )
+    .expect("parse exported settings");
+    assert_eq!(exported["retention"]["max_delivered"], serde_json::json!(1));
+    assert_eq!(exported["verbatim_first"], serde_json::json!(true));
+    assert_eq!(exported["attached_numbers_only"], serde_json::json!(true));
+
+    // Reopen verifies atomic persistence.
+    let reopened = AndroidSettingsBridge::open(&settings_path).expect("reopen settings");
+    assert_eq!(reopened.settings().retention.max_delivered, 1);
+
+    // 2) AndroidTakeBridge storage_stats & storage_stats_json report counts and bytes accurately.
+    let take_bridge = AndroidTakeBridge::open(dir.join("takes")).expect("open take bridge");
+    let dict = AndroidDictionaryBridge::open(dir.join("dictionary.json")).expect("open dict");
+    let samples = vec![1_000_i16; 160];
+
+    for id in ["take_a1", "take_a2"] {
+        take_bridge
+            .commit_pcm16_mono_audio(id, SAMPLE_RATE, &samples)
+            .expect("commit take");
+        take_bridge
+            .complete_take_with_dictionary(id, "hello world", &dict)
+            .expect("complete take");
+    }
+
+    let stats_json = take_bridge
+        .storage_stats_json()
+        .expect("storage stats json");
+    let stats: pellin_android_ffi::take_bridge::TakeStorageStats =
+        serde_json::from_str(&stats_json).expect("deserialize stats");
+    assert_eq!(stats.total_takes, 2);
+    assert_eq!(stats.delivered_takes, 2);
+    assert!(stats.total_wav_bytes > 0);
+    assert!(stats.total_meta_bytes > 0);
+
+    let report = take_bridge
+        .prune_takes(reopened.settings().retention)
+        .expect("prune with persisted settings");
+    assert_eq!(report.deleted_take_ids.len(), 1);
+
+    let after = take_bridge.storage_stats().expect("stats after prune");
+    assert_eq!(after.total_takes, 1);
+    assert_eq!(after.delivered_takes, 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
