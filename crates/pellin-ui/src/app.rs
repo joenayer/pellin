@@ -107,7 +107,7 @@ impl AppViewModel {
         self.past_dictations.refresh(take_store)
     }
 
-    /// Deletes a single terminal take (`Delivered` or `Failed`) from `take_store`,
+    /// Deletes a single terminal take (`Delivered`, `Failed`, or `Orphaned`) from `take_store`,
     /// dismisses any stale `RecoverableFailure` capsule referencing that take, and
     /// refreshes `Past dictations` (rows and cached storage stats) in lockstep.
     pub fn delete_take(&mut self, take_store: &TakeStore, take_id: &str) -> io::Result<u64> {
@@ -122,7 +122,7 @@ impl AppViewModel {
         Ok(reclaimed)
     }
 
-    /// Enforces `self.settings.retention()` against `take_store` (always preserving
+    /// Enforces `self.settings.retention` against `take_store` (always preserving
     /// active and `Orphaned` takes), dismisses any stale `RecoverableFailure` capsule
     /// referencing a deleted take, and refreshes `Past dictations` in lockstep.
     pub fn prune_past_dictations(&mut self, take_store: &TakeStore) -> io::Result<PruneReport> {

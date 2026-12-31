@@ -436,10 +436,29 @@ impl SettingsModel {
 
     /// Loads settings from `path`, returning defaults when the file does not exist.
     ///
-    /// Enforces ADR-004 invariants (`verbatim_first`, `attached_numbers_only`) and
-    /// restores default shortcut strings if a persisted file contains blank values.
+    /// Rejects symlinks and non-regular files, enforces ADR-004 invariants
+    /// (`verbatim_first`, `attached_numbers_only`), and restores default shortcut
+    /// strings if a persisted file contains blank values.
     pub fn load_or_default(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
+        match std::fs::symlink_metadata(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => return Err(err),
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("settings path must not be a symlink: {}", path.display()),
+                    ));
+                }
+                if !meta.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("settings path is not a regular file: {}", path.display()),
+                    ));
+                }
+            }
+        }
         match read_bounded_json::<Self>(path, MAX_SETTINGS_BYTES) {
             Ok(mut loaded) => {
                 loaded.normalize_invariants();

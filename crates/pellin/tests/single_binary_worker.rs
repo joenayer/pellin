@@ -585,3 +585,151 @@ fn cli_take_stats_and_prune_takes_json_respect_settings_and_missing_dir() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_list_takes_and_delete_take_json_and_error_guards() {
+    let dir = unique_temp_dir("cli_list_delete_takes");
+    let missing_takes = dir.join("missing-takes");
+
+    // 1) --list-takes on a missing directory returns [] without creating it.
+    let out_missing = std::process::Command::new(pellin_bin())
+        .args(["--list-takes", "--takes-dir"])
+        .arg(&missing_takes)
+        .output()
+        .expect("run --list-takes on missing dir");
+    assert!(
+        out_missing.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_missing.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out_missing.stdout).trim(), "[]");
+    assert!(
+        !missing_takes.exists(),
+        "--list-takes must not create missing takes directory"
+    );
+
+    // 2) Populate delivered, orphaned, and active takes.
+    let takes_dir = dir.join("takes");
+    let store = TakeStore::new(&takes_dir).unwrap();
+    let mut wav = vec![0u8; 200];
+    wav[0..4].copy_from_slice(b"RIFF");
+    wav[8..12].copy_from_slice(b"WAVE");
+
+    store.begin_recording("list-deliv").unwrap();
+    store.commit_audio("list-deliv", &wav).unwrap();
+    store
+        .mark_delivered("list-deliv", "raw hi".into(), "Hi there.".into())
+        .unwrap();
+
+    store.begin_recording("list-orphan").unwrap();
+    store.commit_audio("list-orphan", &wav).unwrap();
+    store
+        .mark_orphaned("list-orphan", "worker crashed".into())
+        .unwrap();
+
+    store.begin_recording("list-active").unwrap();
+
+    let out_list = std::process::Command::new(pellin_bin())
+        .args(["--list-takes", "--takes-dir"])
+        .arg(&takes_dir)
+        .output()
+        .expect("run --list-takes");
+    assert!(
+        out_list.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_list.stderr)
+    );
+    let list_stdout = String::from_utf8_lossy(&out_list.stdout);
+    assert!(list_stdout.contains(r#""take_id":"list-deliv""#));
+    assert!(list_stdout.contains(r#""status":"delivered""#));
+    assert!(list_stdout.contains(r#""delivered_text":"Hi there.""#));
+    assert!(list_stdout.contains(r#""take_id":"list-orphan""#));
+    assert!(list_stdout.contains(r#""status":"orphaned""#));
+    assert!(list_stdout.contains(r#""audio_available":true"#));
+    assert!(list_stdout.contains(r#""take_id":"list-active""#));
+
+    // 3) --delete-take deletes a terminal take and prints JSON with reclaimed_bytes >= 200.
+    let out_del = std::process::Command::new(pellin_bin())
+        .args(["--delete-take", "list-deliv", "--takes-dir"])
+        .arg(&takes_dir)
+        .output()
+        .expect("run --delete-take");
+    assert!(
+        out_del.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_del.stderr)
+    );
+    let del_stdout = String::from_utf8_lossy(&out_del.stdout);
+    assert!(del_stdout.contains(r#""deleted_take_id":"list-deliv""#));
+    assert!(del_stdout.contains(r#""reclaimed_bytes":"#));
+    assert!(!del_stdout.contains(r#""reclaimed_bytes":0}"#));
+
+    // Deleted take is gone from --list-takes.
+    let out_after = std::process::Command::new(pellin_bin())
+        .args(["--list-takes", "--takes-dir"])
+        .arg(&takes_dir)
+        .output()
+        .expect("run --list-takes after delete");
+    assert!(out_after.status.success());
+    let after_stdout = String::from_utf8_lossy(&out_after.stdout);
+    assert!(!after_stdout.contains(r#""take_id":"list-deliv""#));
+    assert!(after_stdout.contains(r#""take_id":"list-orphan""#));
+
+    // 4) Error guards: active take, missing take, missing ID, unknown flag, missing takes-dir on delete, symlink.
+    let mut failing_cases: Vec<Vec<std::ffi::OsString>> = vec![
+        vec![
+            "--delete-take".into(),
+            "list-active".into(),
+            "--takes-dir".into(),
+            takes_dir.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--delete-take".into(),
+            "does-not-exist".into(),
+            "--takes-dir".into(),
+            takes_dir.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--delete-take".into(),
+            "list-orphan".into(),
+            "--takes-dir".into(),
+            missing_takes.as_os_str().to_os_string(),
+        ],
+        vec!["--delete-take".into()],
+        vec![
+            "--delete-take".into(),
+            "--takes-dir".into(),
+            takes_dir.as_os_str().to_os_string(),
+        ],
+        vec!["--list-takes".into(), "--unknown-flag".into()],
+    ];
+    #[cfg(unix)]
+    {
+        let takes_symlink = dir.join("takes-link");
+        std::os::unix::fs::symlink(&takes_dir, &takes_symlink).expect("create takes symlink");
+        failing_cases.push(vec![
+            "--list-takes".into(),
+            "--takes-dir".into(),
+            takes_symlink.as_os_str().to_os_string(),
+        ]);
+        failing_cases.push(vec![
+            "--delete-take".into(),
+            "list-orphan".into(),
+            "--takes-dir".into(),
+            takes_symlink.as_os_str().to_os_string(),
+        ]);
+    }
+    for args in failing_cases {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("run failing --list-takes/--delete-take invocation");
+        assert!(
+            !out.status.success(),
+            "expected failure for args={args:?}, got stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

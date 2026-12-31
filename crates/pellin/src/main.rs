@@ -9,6 +9,10 @@
 //!   pack availability as compact JSON.
 //! - `pellin --take-stats [--takes-dir <DIR>]`: Prints read-only take count and
 //!   disk usage statistics as compact JSON without creating missing directories.
+//! - `pellin --list-takes [--takes-dir <DIR>]`: Lists stored takes newest-first as
+//!   compact JSON without creating missing directories.
+//! - `pellin --delete-take <ID> [--takes-dir <DIR>]`: Deletes a single terminal take
+//!   (`Delivered`, `Failed`, or `Orphaned`) and prints reclaimed bytes as compact JSON.
 //! - `pellin --prune-takes [--takes-dir <DIR>] [--settings <PATH>]`: Enforces the
 //!   configured `TakeRetentionPolicy` (preserving active & `Orphaned` takes) and
 //!   prints the resulting `PruneReport` as compact JSON.
@@ -22,7 +26,8 @@ use std::time::Instant;
 
 use pellin_common::supervisor::WorkerHandle;
 use pellin_common::take_lifecycle::{
-    PruneReport, TakeRetentionPolicy, TakeStorageStats, TakeStore,
+    has_valid_wav, PruneReport, TakeRecord, TakeRetentionPolicy, TakeStatus, TakeStorageStats,
+    TakeStore,
 };
 use pellin_common::worker_ipc::{
     read_frame, write_frame, WorkerRequest, WorkerResponse, PROTOCOL_VERSION, WORKER_FLAG,
@@ -83,6 +88,37 @@ fn main() {
             }
             Err(err) => {
                 eprintln!("pellin --take-stats failed: {err}");
+                process::exit(1);
+            }
+        }
+    }
+
+    if args.first().map(String::as_str) == Some("--list-takes") {
+        match parse_take_cli_args(&args[1..], false)
+            .and_then(|(takes_dir, _)| run_list_takes(&takes_dir))
+        {
+            Ok(records) => {
+                println!("{}", format_takes_list_json(&records));
+                return;
+            }
+            Err(err) => {
+                eprintln!("pellin --list-takes failed: {err}");
+                process::exit(1);
+            }
+        }
+    }
+
+    if args.first().map(String::as_str) == Some("--delete-take") {
+        match parse_delete_take_cli_args(&args[1..]).and_then(|(take_id, takes_dir)| {
+            let reclaimed = run_delete_take(&takes_dir, &take_id)?;
+            Ok((take_id, reclaimed))
+        }) {
+            Ok((take_id, reclaimed_bytes)) => {
+                println!("{}", format_delete_take_json(&take_id, reclaimed_bytes));
+                return;
+            }
+            Err(err) => {
+                eprintln!("pellin --delete-take failed: {err}");
                 process::exit(1);
             }
         }
@@ -505,11 +541,45 @@ fn takes_dir_exists(takes_dir: &Path) -> io::Result<bool> {
     }
 }
 
+fn parse_delete_take_cli_args(args: &[String]) -> io::Result<(String, PathBuf)> {
+    let take_id = args.first().map(String::as_str).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "missing take ID for `--delete-take`",
+        )
+    })?;
+    if take_id.trim().is_empty() || take_id.starts_with("--") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid take ID for `--delete-take`: `{take_id}`"),
+        ));
+    }
+    let (takes_dir, _) = parse_take_cli_args(&args[1..], false)?;
+    Ok((take_id.to_string(), takes_dir))
+}
+
 fn run_take_stats(takes_dir: &Path) -> io::Result<TakeStorageStats> {
     if !takes_dir_exists(takes_dir)? {
         return Ok(TakeStorageStats::default());
     }
     TakeStore::new(takes_dir)?.storage_stats()
+}
+
+fn run_list_takes(takes_dir: &Path) -> io::Result<Vec<TakeRecord>> {
+    if !takes_dir_exists(takes_dir)? {
+        return Ok(Vec::new());
+    }
+    TakeStore::new(takes_dir)?.list_all()
+}
+
+fn run_delete_take(takes_dir: &Path, take_id: &str) -> io::Result<u64> {
+    if !takes_dir_exists(takes_dir)? {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("takes directory not found: {}", takes_dir.display()),
+        ));
+    }
+    TakeStore::new(takes_dir)?.delete_take(take_id)
 }
 
 fn run_prune_takes(takes_dir: &Path, settings_path: Option<&Path>) -> io::Result<PruneReport> {
@@ -523,20 +593,7 @@ fn run_prune_takes(takes_dir: &Path, settings_path: Option<&Path>) -> io::Result
                     ));
                 }
                 Err(err) => return Err(err),
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            format!("settings path must not be a symlink: {}", path.display()),
-                        ));
-                    }
-                    if !meta.is_file() {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            format!("settings path is not a regular file: {}", path.display()),
-                        ));
-                    }
-                }
+                Ok(_) => {}
             }
             SettingsModel::load_or_default(path)?.retention
         }
@@ -546,6 +603,60 @@ fn run_prune_takes(takes_dir: &Path, settings_path: Option<&Path>) -> io::Result
         return Ok(PruneReport::default());
     }
     TakeStore::new(takes_dir)?.prune_takes(policy)
+}
+
+fn take_status_str(status: TakeStatus) -> &'static str {
+    match status {
+        TakeStatus::Recording => "recording",
+        TakeStatus::PendingDecode => "pending_decode",
+        TakeStatus::Delivered => "delivered",
+        TakeStatus::Orphaned => "orphaned",
+        TakeStatus::Failed => "failed",
+    }
+}
+
+fn format_opt_json_str(value: Option<&str>) -> String {
+    match value {
+        Some(s) => format!("\"{}\"", escape_json(s)),
+        None => String::from("null"),
+    }
+}
+
+fn format_takes_list_json(records: &[TakeRecord]) -> String {
+    let mut out = String::from("[");
+    for (idx, rec) in records.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let TakeRecord {
+            take_id,
+            created_unix_ms,
+            wav_path,
+            status,
+            raw_text,
+            delivered_text,
+            attempts,
+            last_error,
+        } = rec;
+        let audio_available = has_valid_wav(wav_path);
+        out.push_str(&format!(
+            "{{\"take_id\":\"{}\",\"status\":\"{}\",\"created_unix_ms\":{created_unix_ms},\"attempts\":{attempts},\"audio_available\":{audio_available},\"raw_text\":{},\"delivered_text\":{},\"last_error\":{}}}",
+            escape_json(take_id),
+            take_status_str(*status),
+            format_opt_json_str(raw_text.as_deref()),
+            format_opt_json_str(delivered_text.as_deref()),
+            format_opt_json_str(last_error.as_deref()),
+        ));
+    }
+    out.push(']');
+    out
+}
+
+fn format_delete_take_json(take_id: &str, reclaimed_bytes: u64) -> String {
+    format!(
+        "{{\"deleted_take_id\":\"{}\",\"reclaimed_bytes\":{reclaimed_bytes}}}",
+        escape_json(take_id)
+    )
 }
 
 fn format_take_stats_json(stats: &TakeStorageStats) -> String {

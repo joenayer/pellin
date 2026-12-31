@@ -489,6 +489,7 @@ fn app_view_model_persists_settings_and_prunes_or_deletes_takes_clearing_stale_c
         .expect("reload AppViewModel with persisted settings");
     assert_eq!(vm2.settings().retention.max_delivered, 1);
     assert_eq!(vm2.settings().retention.max_failed, 0);
+    assert!(vm2.settings().retention.max_total_wav_bytes.is_none());
 
     // 2) Populate 2 delivered, 1 failed, 1 orphaned takes.
     let mut wav = vec![0u8; 160];
@@ -524,7 +525,24 @@ fn app_view_model_persists_settings_and_prunes_or_deletes_takes_clearing_stale_c
     assert_eq!(vm2.past_dictations().storage_stats().delivered_takes, 1);
     assert_eq!(vm2.past_dictations().storage_stats().orphaned_takes, 1);
 
-    // 3) delete_take clears matching RecoverableFailure capsule and refreshes past_dictations.
+    // 3) Deleting a different take preserves a RecoverableFailure capsule on a surviving take.
+    store.begin_recording("vm-extra").unwrap();
+    store.commit_audio("vm-extra", &wav).unwrap();
+    store
+        .mark_delivered("vm-extra", "extra".into(), "Extra.".into())
+        .unwrap();
+    vm2.capsule_mut()
+        .mark_recoverable_failure("vm-orphan", "surviving failure");
+    let extra_reclaimed = vm2
+        .delete_take(&store, "vm-extra")
+        .expect("delete unrelated take");
+    assert!(extra_reclaimed >= 160);
+    assert!(matches!(
+        vm2.capsule().phase(),
+        pellin_ui::capsule::CapsulePhase::RecoverableFailure { take_id, .. } if take_id == "vm-orphan"
+    ));
+
+    // 4) delete_take clears matching RecoverableFailure capsule and refreshes past_dictations.
     let remaining_delivered = vm2
         .past_dictations()
         .rows()
@@ -556,6 +574,45 @@ fn app_view_model_persists_settings_and_prunes_or_deletes_takes_clearing_stale_c
         vm2.capsule().phase(),
         pellin_ui::capsule::CapsulePhase::RecoverableFailure { take_id, .. } if take_id == "vm-active"
     ));
+    assert_eq!(vm2.past_dictations().rows().len(), 1);
+    assert_eq!(vm2.past_dictations().storage_stats().total_takes, 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_load_or_default_rejects_directory_and_unix_symlink() {
+    let dir = unique_temp_dir("settings_symlink_guard");
+    let dict_path = dir.join("dictionary.json");
+    let settings_path = dir.join("settings.json");
+    SettingsModel::default()
+        .save_atomic(&settings_path)
+        .expect("save settings");
+
+    let live = Arc::new(
+        LiveDictionary::try_new(&pellin_core::dictionary::DictionaryStore::new())
+            .expect("empty live dictionary"),
+    );
+
+    let dir_err = SettingsModel::load_or_default(&dir).expect_err("directory must be rejected");
+    assert_eq!(dir_err.kind(), std::io::ErrorKind::InvalidInput);
+    let vm_dir_err = AppViewModel::load_with_settings(&dict_path, &dir, Arc::clone(&live))
+        .err()
+        .expect("AppViewModel::load_with_settings must reject directory settings path");
+    assert_eq!(vm_dir_err.kind(), std::io::ErrorKind::InvalidInput);
+
+    #[cfg(unix)]
+    {
+        let link = dir.join("settings-link.json");
+        std::os::unix::fs::symlink(&settings_path, &link).expect("create symlink");
+        let link_err =
+            SettingsModel::load_or_default(&link).expect_err("symlink settings must be rejected");
+        assert_eq!(link_err.kind(), std::io::ErrorKind::InvalidInput);
+        let vm_link_err = AppViewModel::load_with_settings(&dict_path, &link, live)
+            .err()
+            .expect("AppViewModel::load_with_settings must reject symlink settings path");
+        assert_eq!(vm_link_err.kind(), std::io::ErrorKind::InvalidInput);
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
