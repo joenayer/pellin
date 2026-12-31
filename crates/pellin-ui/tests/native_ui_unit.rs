@@ -459,3 +459,103 @@ fn past_dictations_refresh_caches_storage_stats_in_sync_with_rows() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn app_view_model_persists_settings_and_prunes_or_deletes_takes_clearing_stale_capsule() {
+    let dir = unique_temp_dir("app_vm_settings_retention");
+    let dict_path = dir.join("dictionary.json");
+    let settings_path = dir.join("settings.json");
+    let takes_dir = dir.join("takes");
+    let store = TakeStore::new(&takes_dir).expect("init take store");
+    let live = Arc::new(
+        LiveDictionary::try_new(&pellin_core::dictionary::DictionaryStore::new())
+            .expect("empty live dictionary"),
+    );
+
+    // 1) load_with_settings creates defaults when settings.json is absent, then persists atomically.
+    let mut vm = AppViewModel::load_with_settings(&dict_path, &settings_path, Arc::clone(&live))
+        .expect("load AppViewModel with missing settings");
+    vm.settings_mut()
+        .set_retention(pellin_common::take_lifecycle::TakeRetentionPolicy {
+            max_delivered: 1,
+            max_failed: 0,
+            max_total_wav_bytes: None,
+        });
+    vm.save_settings(&settings_path)
+        .expect("save settings atomically");
+
+    // Reloading picks up persisted retention policy.
+    let mut vm2 = AppViewModel::load_with_settings(&dict_path, &settings_path, live)
+        .expect("reload AppViewModel with persisted settings");
+    assert_eq!(vm2.settings().retention.max_delivered, 1);
+    assert_eq!(vm2.settings().retention.max_failed, 0);
+
+    // 2) Populate 2 delivered, 1 failed, 1 orphaned takes.
+    let mut wav = vec![0u8; 160];
+    wav[0..4].copy_from_slice(b"RIFF");
+    wav[8..12].copy_from_slice(b"WAVE");
+    for id in ["vm-d1", "vm-d2"] {
+        store.begin_recording(id).unwrap();
+        store.commit_audio(id, &wav).unwrap();
+        store.mark_delivered(id, "hi".into(), "Hi.".into()).unwrap();
+    }
+    store.begin_recording("vm-fail").unwrap();
+    store.commit_audio("vm-fail", &wav).unwrap();
+    store.mark_failed("vm-fail", "decode err".into()).unwrap();
+    store.begin_recording("vm-orphan").unwrap();
+    store.commit_audio("vm-orphan", &wav).unwrap();
+    store.mark_orphaned("vm-orphan", "killed".into()).unwrap();
+
+    // Point capsule at RecoverableFailure("vm-fail") then prune_past_dictations (max_failed=0, max_delivered=1).
+    vm2.capsule_mut()
+        .mark_recoverable_failure("vm-fail", "decode err");
+    let report = vm2
+        .prune_past_dictations(&store)
+        .expect("prune past dictations");
+    assert_eq!(report.deleted_take_ids.len(), 2);
+    assert!(report.deleted_take_ids.iter().any(|id| id == "vm-fail"));
+    assert_eq!(report.preserved_orphaned, 1);
+    assert_eq!(
+        *vm2.capsule().phase(),
+        pellin_ui::capsule::CapsulePhase::Hidden
+    );
+    assert_eq!(vm2.past_dictations().rows().len(), 2);
+    assert_eq!(vm2.past_dictations().storage_stats().total_takes, 2);
+    assert_eq!(vm2.past_dictations().storage_stats().delivered_takes, 1);
+    assert_eq!(vm2.past_dictations().storage_stats().orphaned_takes, 1);
+
+    // 3) delete_take clears matching RecoverableFailure capsule and refreshes past_dictations.
+    let remaining_delivered = vm2
+        .past_dictations()
+        .rows()
+        .iter()
+        .find(|r| r.take_id != "vm-orphan")
+        .expect("remaining delivered take")
+        .take_id
+        .clone();
+    vm2.capsule_mut()
+        .mark_recoverable_failure(&remaining_delivered, "stale");
+    let reclaimed = vm2
+        .delete_take(&store, &remaining_delivered)
+        .expect("delete remaining delivered");
+    assert!(reclaimed >= 160);
+    assert_eq!(
+        *vm2.capsule().phase(),
+        pellin_ui::capsule::CapsulePhase::Hidden
+    );
+    assert_eq!(vm2.past_dictations().rows().len(), 1);
+    assert_eq!(vm2.past_dictations().storage_stats().total_takes, 1);
+    assert_eq!(vm2.past_dictations().storage_stats().orphaned_takes, 1);
+
+    // Deleting an active (non-terminal) take fails and leaves capsule & rows untouched.
+    store.begin_recording("vm-active").unwrap();
+    vm2.capsule_mut()
+        .mark_recoverable_failure("vm-active", "keep me");
+    assert!(vm2.delete_take(&store, "vm-active").is_err());
+    assert!(matches!(
+        vm2.capsule().phase(),
+        pellin_ui::capsule::CapsulePhase::RecoverableFailure { take_id, .. } if take_id == "vm-active"
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

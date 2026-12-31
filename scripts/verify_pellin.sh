@@ -49,11 +49,15 @@ for req in README.md CONSTRAINTS.md AGENTS.md CHANGELOG.md LICENSE; do
     exit 1
   fi
 done
-python3 -c "import glob, sys, xml.etree.ElementTree as ET
+python3 -c "import glob, re, sys, xml.etree.ElementTree as ET
 files = sorted(glob.glob('android/app/src/**/*.xml', recursive=True))
 assert files, 'No Android XML files found under android/app/src/'
 for f in files:
     ET.parse(f)
+vocab = open('crates/pellin-ui/src/vocab.rs', encoding='utf-8').read()
+assert 'pub const CAPSULE_HAS_LOGO: bool = false;' in vocab, 'CAPSULE_HAS_LOGO must stay false'
+for m in re.finditer(r'pub const [A-Z0-9_]+:\s*&str\s*=\s*\"([^\"]+)\";', vocab):
+    assert 'deliver' not in m.group(1).lower(), f'Forbidden Deliver label in vocab.rs: {m.group(0)}'
 "
 
 echo "ALL PELLIN GATES PASSED."

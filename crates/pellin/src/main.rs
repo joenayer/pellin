@@ -523,7 +523,20 @@ fn run_prune_takes(takes_dir: &Path, settings_path: Option<&Path>) -> io::Result
                     ));
                 }
                 Err(err) => return Err(err),
-                Ok(_) => {}
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("settings path must not be a symlink: {}", path.display()),
+                        ));
+                    }
+                    if !meta.is_file() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("settings path is not a regular file: {}", path.display()),
+                        ));
+                    }
+                }
             }
             SettingsModel::load_or_default(path)?.retention
         }
