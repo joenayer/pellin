@@ -10,11 +10,14 @@
 //! word character so `snake_case` identifiers are never mangled.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+/// Upper bound for persisted `dictionary.json` reads (4 MiB).
+pub const MAX_DICTIONARY_BYTES: u64 = 4 * 1024 * 1024;
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError, MatchKind};
 use arc_swap::ArcSwap;
@@ -209,8 +212,45 @@ impl DictionaryStore {
     }
 
     /// Loads a previously saved `dictionary.json` store.
+    ///
+    /// Rejects symlinks and non-regular files (`InvalidInput`) and bounds reads to
+    /// [`MAX_DICTIONARY_BYTES`] (`InvalidData`).
     pub fn load_json(path: &Path) -> io::Result<Self> {
-        let bytes = fs::read(path)?;
+        let meta = fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("dictionary path must not be a symlink: {}", path.display()),
+            ));
+        }
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("dictionary path is not a regular file: {}", path.display()),
+            ));
+        }
+        if meta.len() > MAX_DICTIONARY_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "dictionary file exceeds maximum size ({MAX_DICTIONARY_BYTES} bytes): {}",
+                    path.display()
+                ),
+            ));
+        }
+        let file = File::open(path)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_DICTIONARY_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_DICTIONARY_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "dictionary file exceeds maximum size ({MAX_DICTIONARY_BYTES} bytes): {}",
+                    path.display()
+                ),
+            ));
+        }
         serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 

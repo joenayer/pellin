@@ -618,7 +618,11 @@ fn cli_list_takes_and_delete_take_json_and_error_guards() {
     store.begin_recording("list-deliv").unwrap();
     store.commit_audio("list-deliv", &wav).unwrap();
     store
-        .mark_delivered("list-deliv", "raw hi".into(), "Hi there.".into())
+        .mark_delivered(
+            "list-deliv",
+            "raw \"hi\"\\n".into(),
+            "Hi \"there\"\n\\ok".into(),
+        )
         .unwrap();
 
     store.begin_recording("list-orphan").unwrap();
@@ -642,13 +646,13 @@ fn cli_list_takes_and_delete_take_json_and_error_guards() {
     let list_stdout = String::from_utf8_lossy(&out_list.stdout);
     assert!(list_stdout.contains(r#""take_id":"list-deliv""#));
     assert!(list_stdout.contains(r#""status":"delivered""#));
-    assert!(list_stdout.contains(r#""delivered_text":"Hi there.""#));
+    assert!(list_stdout.contains(r#""delivered_text":"Hi \"there\"\n\\ok""#));
     assert!(list_stdout.contains(r#""take_id":"list-orphan""#));
     assert!(list_stdout.contains(r#""status":"orphaned""#));
     assert!(list_stdout.contains(r#""audio_available":true"#));
     assert!(list_stdout.contains(r#""take_id":"list-active""#));
 
-    // 3) --delete-take deletes a terminal take and prints JSON with reclaimed_bytes >= 200.
+    // 3) --delete-take deletes a terminal take and prints JSON with numeric reclaimed_bytes >= 200.
     let out_del = std::process::Command::new(pellin_bin())
         .args(["--delete-take", "list-deliv", "--takes-dir"])
         .arg(&takes_dir)
@@ -661,10 +665,33 @@ fn cli_list_takes_and_delete_take_json_and_error_guards() {
     );
     let del_stdout = String::from_utf8_lossy(&out_del.stdout);
     assert!(del_stdout.contains(r#""deleted_take_id":"list-deliv""#));
-    assert!(del_stdout.contains(r#""reclaimed_bytes":"#));
-    assert!(!del_stdout.contains(r#""reclaimed_bytes":0}"#));
+    let reclaimed_str = del_stdout
+        .split(r#""reclaimed_bytes":"#)
+        .nth(1)
+        .and_then(|rest| rest.trim().strip_suffix('}'))
+        .expect("reclaimed_bytes field in JSON");
+    let reclaimed_bytes: u64 = reclaimed_str.parse().expect("numeric reclaimed_bytes");
+    assert!(
+        reclaimed_bytes >= 200,
+        "expected reclaimed_bytes >= 200, got {reclaimed_bytes}"
+    );
 
-    // Deleted take is gone from --list-takes.
+    // 3b) --delete-take also accepts `--takes-dir <DIR> <ID>` ordering and deletes Orphaned takes.
+    let out_del_orphan = std::process::Command::new(pellin_bin())
+        .args(["--delete-take", "--takes-dir"])
+        .arg(&takes_dir)
+        .arg("list-orphan")
+        .output()
+        .expect("run --delete-take with --takes-dir before ID on orphaned take");
+    assert!(
+        out_del_orphan.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_del_orphan.stderr)
+    );
+    let orphan_stdout = String::from_utf8_lossy(&out_del_orphan.stdout);
+    assert!(orphan_stdout.contains(r#""deleted_take_id":"list-orphan""#));
+
+    // Deleted takes are gone from --list-takes; only list-active remains.
     let out_after = std::process::Command::new(pellin_bin())
         .args(["--list-takes", "--takes-dir"])
         .arg(&takes_dir)
@@ -673,9 +700,10 @@ fn cli_list_takes_and_delete_take_json_and_error_guards() {
     assert!(out_after.status.success());
     let after_stdout = String::from_utf8_lossy(&out_after.stdout);
     assert!(!after_stdout.contains(r#""take_id":"list-deliv""#));
-    assert!(after_stdout.contains(r#""take_id":"list-orphan""#));
+    assert!(!after_stdout.contains(r#""take_id":"list-orphan""#));
+    assert!(after_stdout.contains(r#""take_id":"list-active""#));
 
-    // 4) Error guards: active take, missing take, missing ID, unknown flag, missing takes-dir on delete, symlink.
+    // 4) Error guards: active take, missing take, single-dash / untrimmed ID, missing ID, unknown flag, missing takes-dir on delete, symlink.
     let mut failing_cases: Vec<Vec<std::ffi::OsString>> = vec![
         vec![
             "--delete-take".into(),
@@ -686,6 +714,18 @@ fn cli_list_takes_and_delete_take_json_and_error_guards() {
         vec![
             "--delete-take".into(),
             "does-not-exist".into(),
+            "--takes-dir".into(),
+            takes_dir.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--delete-take".into(),
+            "-x".into(),
+            "--takes-dir".into(),
+            takes_dir.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--delete-take".into(),
+            " list-active ".into(),
             "--takes-dir".into(),
             takes_dir.as_os_str().to_os_string(),
         ],
@@ -714,7 +754,7 @@ fn cli_list_takes_and_delete_take_json_and_error_guards() {
         ]);
         failing_cases.push(vec![
             "--delete-take".into(),
-            "list-orphan".into(),
+            "list-active".into(),
             "--takes-dir".into(),
             takes_symlink.as_os_str().to_os_string(),
         ]);
@@ -724,6 +764,175 @@ fn cli_list_takes_and_delete_take_json_and_error_guards() {
             .args(&args)
             .output()
             .expect("run failing --list-takes/--delete-take invocation");
+        assert!(
+            !out.status.success(),
+            "expected failure for args={args:?}, got stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_show_settings_and_list_words_json_and_security_guards() {
+    let dir = unique_temp_dir("cli_settings_words");
+    let missing_settings = dir.join("missing-settings.json");
+    let missing_dict = dir.join("missing-dict.json");
+
+    // 1) Default paths via env return defaults / [] without creating missing files.
+    let out_default_settings = std::process::Command::new(pellin_bin())
+        .arg("--show-settings")
+        .env("PELLIN_SETTINGS_PATH", &missing_settings)
+        .output()
+        .expect("run --show-settings default");
+    assert!(
+        out_default_settings.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_default_settings.stderr)
+    );
+    let default_settings_stdout = String::from_utf8_lossy(&out_default_settings.stdout);
+    assert!(default_settings_stdout.contains(r#""verbatim_first":true"#));
+    assert!(default_settings_stdout.contains(r#""attached_numbers_only":true"#));
+    assert!(default_settings_stdout.contains(r#""cleanup_opt_in":false"#));
+    assert!(!missing_settings.exists());
+
+    let out_default_words = std::process::Command::new(pellin_bin())
+        .arg("--list-words")
+        .env("PELLIN_DICTIONARY_PATH", &missing_dict)
+        .output()
+        .expect("run --list-words default");
+    assert!(
+        out_default_words.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_default_words.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_default_words.stdout).trim(),
+        "[]"
+    );
+    assert!(!missing_dict.exists());
+
+    // 2) Explicit --settings normalizes tampered ADR-004 flags back to true.
+    let settings_path = dir.join("settings.json");
+    std::fs::write(
+        &settings_path,
+        r#"{"shortcut_key":"  ","hands_free_chord":"Ctrl+Alt+H","engine":"cohere-2-nano","cleanup_opt_in":true,"retention":{"max_delivered":12,"max_failed":3,"max_total_wav_bytes":1048576},"verbatim_first":false,"attached_numbers_only":false}"#,
+    )
+    .unwrap();
+    let out_settings = std::process::Command::new(pellin_bin())
+        .args(["--show-settings", "--settings"])
+        .arg(&settings_path)
+        .output()
+        .expect("run --show-settings --settings");
+    assert!(
+        out_settings.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_settings.stderr)
+    );
+    let settings_stdout = String::from_utf8_lossy(&out_settings.stdout);
+    assert!(settings_stdout.contains(r#""shortcut_key":"Ctrl+Windows""#));
+    assert!(settings_stdout.contains(r#""hands_free_chord":"Ctrl+Alt+H""#));
+    assert!(settings_stdout.contains(r#""engine":"cohere-2-nano""#));
+    assert!(settings_stdout.contains(r#""cleanup_opt_in":true"#));
+    assert!(settings_stdout.contains(r#""max_delivered":12"#));
+    assert!(settings_stdout.contains(r#""max_failed":3"#));
+    assert!(settings_stdout.contains(r#""max_total_wav_bytes":1048576"#));
+    assert!(settings_stdout.contains(r#""verbatim_first":true"#));
+    assert!(settings_stdout.contains(r#""attached_numbers_only":true"#));
+
+    // 3) Explicit --dictionary lists Active and Staged entries with JSON escaping.
+    let dict_path = dir.join("dictionary.json");
+    let mut dict = pellin_core::dictionary::DictionaryStore::new();
+    dict.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "w-1".into(),
+        spoken: vec!["veeqo".into(), "vico".into()],
+        written: "Veeqo \"Pro\"".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: true,
+        status: pellin_core::dictionary::EntryStatus::Active,
+        source: pellin_core::dictionary::EntrySource::Manual,
+    });
+    dict.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "w-2".into(),
+        spoken: vec!["kling".into()],
+        written: "Kling".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: true,
+        status: pellin_core::dictionary::EntryStatus::Staged,
+        source: pellin_core::dictionary::EntrySource::Suggested,
+    });
+    dict.save_atomic_json(&dict_path).unwrap();
+
+    let out_words = std::process::Command::new(pellin_bin())
+        .args(["--list-words", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --list-words --dictionary");
+    assert!(
+        out_words.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_words.stderr)
+    );
+    let words_stdout = String::from_utf8_lossy(&out_words.stdout);
+    assert!(words_stdout.contains(r#""id":"w-1""#));
+    assert!(words_stdout.contains(r#""spoken":["veeqo","vico"]"#));
+    assert!(words_stdout.contains(r#""written":"Veeqo \"Pro\"""#));
+    assert!(words_stdout.contains(r#""status":"active""#));
+    assert!(words_stdout.contains(r#""source":"manual""#));
+    assert!(words_stdout.contains(r#""id":"w-2""#));
+    assert!(words_stdout.contains(r#""status":"staged""#));
+    assert!(words_stdout.contains(r#""source":"suggested""#));
+
+    // 4) Error guards: explicit missing path, directory, unknown flag, and Unix symlink.
+    let mut failing_cases: Vec<Vec<std::ffi::OsString>> = vec![
+        vec![
+            "--show-settings".into(),
+            "--settings".into(),
+            missing_settings.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--show-settings".into(),
+            "--settings".into(),
+            dir.as_os_str().to_os_string(),
+        ],
+        vec!["--show-settings".into(), "--unknown".into()],
+        vec![
+            "--list-words".into(),
+            "--dictionary".into(),
+            missing_dict.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--list-words".into(),
+            "--dictionary".into(),
+            dir.as_os_str().to_os_string(),
+        ],
+        vec!["--list-words".into(), "--unknown".into()],
+    ];
+    #[cfg(unix)]
+    {
+        let settings_link = dir.join("settings-link.json");
+        std::os::unix::fs::symlink(&settings_path, &settings_link).expect("settings symlink");
+        let dict_link = dir.join("dict-link.json");
+        std::os::unix::fs::symlink(&dict_path, &dict_link).expect("dict symlink");
+        failing_cases.push(vec![
+            "--show-settings".into(),
+            "--settings".into(),
+            settings_link.as_os_str().to_os_string(),
+        ]);
+        failing_cases.push(vec![
+            "--list-words".into(),
+            "--dictionary".into(),
+            dict_link.as_os_str().to_os_string(),
+        ]);
+    }
+    for args in failing_cases {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("run failing --show-settings/--list-words invocation");
         assert!(
             !out.status.success(),
             "expected failure for args={args:?}, got stdout={}",

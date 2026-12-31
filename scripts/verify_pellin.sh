@@ -49,7 +49,8 @@ for req in README.md CONSTRAINTS.md AGENTS.md CHANGELOG.md LICENSE; do
     exit 1
   fi
 done
-python3 -c "import glob, re, sys, xml.etree.ElementTree as ET
+python3 - << 'PY'
+import glob, re, xml.etree.ElementTree as ET
 files = sorted(glob.glob('android/app/src/**/*.xml', recursive=True))
 assert files, 'No Android XML files found under android/app/src/'
 for f in files:
@@ -57,10 +58,10 @@ for f in files:
 with open('crates/pellin-ui/src/vocab.rs', encoding='utf-8') as fh:
     vocab = fh.read()
 assert re.search(r'pub\s+const\s+CAPSULE_HAS_LOGO\s*:\s*bool\s*=\s*false\s*;', vocab), 'CAPSULE_HAS_LOGO must stay false'
-matches = list(re.finditer(r'pub(?:\([^)]*\))?\s+const\s+[A-Z0-9_]+\s*:\s*&(?:\'static\s+)?str\s*=\s*\"([^\"]+)\"\s*;', vocab))
+matches = list(re.finditer(r'(?:pub(?:\([^)]*\))?\s+)?const\s+[A-Z0-9_]+\s*:\s*&(?:\'static\s+)?str\s*=\s*"((?:\\.|[^"\\])*)"\s*;', vocab))
 assert len(matches) >= 1, 'Expected at least one string constant in crates/pellin-ui/src/vocab.rs'
 for m in matches:
     assert 'deliver' not in m.group(1).lower(), f'Forbidden Deliver label in vocab.rs: {m.group(0)}'
-"
+PY
 
 echo "ALL PELLIN GATES PASSED."

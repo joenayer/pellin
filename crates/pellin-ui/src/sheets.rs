@@ -434,36 +434,39 @@ impl SettingsModel {
         self.cleanup_opt_in
     }
 
+    /// Loads settings from an existing file at `path`, returning `NotFound` if absent.
+    ///
+    /// Rejects symlinks and non-regular files, enforces ADR-004 invariants
+    /// (`verbatim_first`, `attached_numbers_only`), and restores default shortcut
+    /// strings if a persisted file contains blank values.
+    pub fn load_existing(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = path.as_ref();
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("settings path must not be a symlink: {}", path.display()),
+            ));
+        }
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("settings path is not a regular file: {}", path.display()),
+            ));
+        }
+        let mut loaded = read_bounded_json::<Self>(path, MAX_SETTINGS_BYTES)?;
+        loaded.normalize_invariants();
+        Ok(loaded)
+    }
+
     /// Loads settings from `path`, returning defaults when the file does not exist.
     ///
     /// Rejects symlinks and non-regular files, enforces ADR-004 invariants
     /// (`verbatim_first`, `attached_numbers_only`), and restores default shortcut
     /// strings if a persisted file contains blank values.
     pub fn load_or_default(path: impl AsRef<Path>) -> io::Result<Self> {
-        let path = path.as_ref();
-        match std::fs::symlink_metadata(path) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(err) => return Err(err),
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("settings path must not be a symlink: {}", path.display()),
-                    ));
-                }
-                if !meta.is_file() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("settings path is not a regular file: {}", path.display()),
-                    ));
-                }
-            }
-        }
-        match read_bounded_json::<Self>(path, MAX_SETTINGS_BYTES) {
-            Ok(mut loaded) => {
-                loaded.normalize_invariants();
-                Ok(loaded)
-            }
+        match Self::load_existing(path) {
+            Ok(loaded) => Ok(loaded),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(err) => Err(err),
         }
