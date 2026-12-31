@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod capsule;
+pub mod pipeline;
 pub mod platform;
 pub mod sheets;
 pub mod vocab;

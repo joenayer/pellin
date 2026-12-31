@@ -214,3 +214,129 @@ fn real_worker_validates_wav_and_reports_missing_model_files_while_staying_alive
     worker.shutdown().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+struct VecPasteSink(Vec<String>);
+
+impl pellin_ui::pipeline::PasteSink for VecPasteSink {
+    fn paste(&mut self, text: &str) -> std::io::Result<()> {
+        self.0.push(text.to_string());
+        Ok(())
+    }
+}
+
+#[test]
+fn dictation_pipeline_end_to_end_with_real_self_spawned_worker() {
+    use std::sync::Arc;
+
+    use pellin_ui::app::AppViewModel;
+    use pellin_ui::pipeline::{
+        CapturedAudio, DictationOutcome, DictationPipeline, SupervisorDecodeExecutor,
+    };
+    use pellin_ui::platform::HeadlessSurfaceAdapter;
+    use pellin_ui::sheets::{AsrEngineChoice, SettingsModel};
+
+    let dir = unique_temp_dir("pipeline-e2e");
+    let takes_dir = dir.join("takes");
+    let dict_path = dir.join("dictionary.json");
+    let settings_path = dir.join("settings.json");
+
+    let live_dict = Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).unwrap());
+    let mut app = AppViewModel::new(&dict_path, Arc::clone(&live_dict)).unwrap();
+    let staged_id = app
+        .my_words_mut()
+        .stage_candidate("pellin", "Pellin", false, true)
+        .unwrap();
+    app.my_words_mut().approve_staged(&staged_id).unwrap();
+
+    // Persist and reload settings with Cohere engine selected.
+    app.settings_mut()
+        .set_engine(AsrEngineChoice::CohereTranscribe2Nano);
+    app.settings().save_atomic(&settings_path).unwrap();
+    let reloaded_settings = SettingsModel::load_or_default(&settings_path).unwrap();
+    assert_eq!(
+        reloaded_settings.engine,
+        AsrEngineChoice::CohereTranscribe2Nano
+    );
+    assert!(reloaded_settings.verbatim_first());
+
+    let crash_marker = dir.join("pipeline_crash_once.flag");
+    let store_for_pipeline = TakeStore::new(&takes_dir).unwrap();
+    // Use an equivalent non-canonical path (with `..`) to verify canonicalized dir matching.
+    let non_canonical_takes = takes_dir.join("..").join("takes");
+    let store_for_supervisor = TakeStore::new(&non_canonical_takes).unwrap();
+
+    let mut sup = Supervisor::new(
+        store_for_supervisor,
+        pellin_bin(),
+        vec![
+            "--test-crash-once-marker".to_string(),
+            crash_marker.to_string_lossy().to_string(),
+            "--test-mock-decode-text".to_string(),
+            "hello pellin desktop".to_string(),
+        ],
+        1,
+    );
+
+    let mut pipeline = DictationPipeline::new(app, store_for_pipeline);
+    let mut adapter = HeadlessSurfaceAdapter::default();
+    let mut paster = VecPasteSink(Vec::new());
+    let mut decoder = SupervisorDecodeExecutor::new(&mut sup);
+
+    let samples = vec![800_i16; 320];
+    let outcome = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "e2e-take-1",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: false,
+            },
+            &mut decoder,
+            &mut paster,
+            &mut adapter,
+        )
+        .unwrap();
+
+    assert!(
+        crash_marker.exists(),
+        "real worker must have crashed once and auto-recovered"
+    );
+    assert_eq!(
+        outcome,
+        DictationOutcome::Pasted {
+            take_id: "e2e-take-1".to_string(),
+            raw_text: "hello pellin desktop".to_string(),
+            delivered_text: "hello Pellin desktop".to_string(),
+            cleanup_eligible: false,
+        }
+    );
+    assert_eq!(paster.0, vec!["hello Pellin desktop".to_string()]);
+    assert_eq!(pipeline.app().past_dictations().rows().len(), 1);
+
+    // Distinct TakeStore directory is rejected cleanly and resets capsule from Working.
+    let other_takes = TakeStore::new(dir.join("other-takes")).unwrap();
+    let mut mismatched_sup = Supervisor::new(other_takes, pellin_bin(), vec![], 0);
+    let mut mismatched_decoder = SupervisorDecodeExecutor::new(&mut mismatched_sup);
+    let mismatch_err = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "e2e-mismatch",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: false,
+            },
+            &mut mismatched_decoder,
+            &mut paster,
+            &mut adapter,
+        )
+        .unwrap_err();
+    assert_eq!(mismatch_err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(matches!(
+        pipeline.app().capsule().phase(),
+        pellin_ui::capsule::CapsulePhase::RecoverableFailure { take_id, .. }
+            if take_id == "e2e-mismatch"
+    ));
+
+    sup.shutdown_worker().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -5,7 +5,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
+use pellin_common::take_lifecycle::{
+    has_valid_wav, read_bounded_json, write_atomic_json, TakeRecord, TakeStatus, TakeStore,
+};
+use pellin_core::decode::{list_engine_availability, Engine, EngineAvailability};
 use pellin_core::dictionary::{
     CompiledDictionary, DictionaryEntry, DictionaryStore, EntrySource, EntryStatus, LiveDictionary,
 };
@@ -47,11 +50,7 @@ impl DictationRow {
     }
 
     fn from_record(rec: TakeRecord) -> Self {
-        let audio_available = rec
-            .wav_path
-            .metadata()
-            .map(|m| m.is_file() && m.len() > 0)
-            .unwrap_or(false);
+        let audio_available = has_valid_wav(&rec.wav_path);
 
         let has_pasteable_text = rec
             .delivered_text
@@ -106,14 +105,9 @@ impl PastDictationsModel {
         SHEET_PAST_DICTATIONS
     }
 
-    /// Loads all takes from `store`, ordered newest-first (`created_unix_ms` desc, `take_id` desc).
+    /// Loads all takes from `store`, ordered newest-first (`TakeStore::list_all` order).
     pub fn refresh(&mut self, store: &TakeStore) -> io::Result<()> {
-        let mut records = store.list_all()?;
-        records.sort_by(|a, b| {
-            b.created_unix_ms
-                .cmp(&a.created_unix_ms)
-                .then_with(|| b.take_id.cmp(&a.take_id))
-        });
+        let records = store.list_all()?;
         self.rows = records.into_iter().map(DictationRow::from_record).collect();
         Ok(())
     }
@@ -166,6 +160,11 @@ impl MyWordsModel {
 
     pub fn title(&self) -> &'static str {
         SHEET_MY_WORDS
+    }
+
+    /// Returns a shared handle to the live zero-latency dictionary bound to this sheet.
+    pub fn live_dictionary(&self) -> Arc<LiveDictionary> {
+        Arc::clone(&self.live)
     }
 
     pub fn active_entries(&self) -> Vec<&DictionaryEntry> {
@@ -312,7 +311,28 @@ impl AsrEngineChoice {
             AsrEngineChoice::CohereTranscribe2Nano => "Cohere Transcribe 2 Nano (High Accuracy)",
         }
     }
+
+    /// Maps the UI engine choice to the canonical `pellin_core::decode::Engine`.
+    pub fn to_core_engine(self) -> Engine {
+        match self {
+            AsrEngineChoice::ParakeetV2 => Engine::ParakeetV2,
+            AsrEngineChoice::CohereTranscribe2Nano => Engine::CohereTranscribe2Nano,
+        }
+    }
+
+    /// Maps a canonical `pellin_core::decode::Engine` back to the UI choice,
+    /// returning `None` for engines not exposed in desktop Settings (e.g. `ParakeetV3`).
+    pub fn from_core_engine(engine: Engine) -> Option<Self> {
+        match engine {
+            Engine::ParakeetV2 => Some(AsrEngineChoice::ParakeetV2),
+            Engine::CohereTranscribe2Nano => Some(AsrEngineChoice::CohereTranscribe2Nano),
+            Engine::ParakeetV3 => None,
+        }
+    }
 }
+
+/// Upper bound for persisted `settings.json` reads (64 KiB).
+pub const MAX_SETTINGS_BYTES: usize = 64 * 1024;
 
 /// View-model for the `Settings` sheet (ADR-004 invariants).
 ///
@@ -389,5 +409,47 @@ impl SettingsModel {
             return false;
         }
         self.cleanup_opt_in
+    }
+
+    /// Loads settings from `path`, returning defaults when the file does not exist.
+    ///
+    /// Enforces ADR-004 invariants (`verbatim_first`, `attached_numbers_only`) and
+    /// restores default shortcut strings if a persisted file contains blank values.
+    pub fn load_or_default(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = path.as_ref();
+        match read_bounded_json::<Self>(path, MAX_SETTINGS_BYTES) {
+            Ok(mut loaded) => {
+                loaded.normalize_invariants();
+                Ok(loaded)
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Atomically persists settings to `path` (exclusive temp file + `sync_all` + rename).
+    pub fn save_atomic(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let mut normalized = self.clone();
+        normalized.normalize_invariants();
+        write_atomic_json(path.as_ref(), &normalized)
+    }
+
+    /// Inspects `models_dir` and returns live pack availability for all selectable engines.
+    pub fn engine_availability(models_dir: &Path) -> Vec<EngineAvailability> {
+        list_engine_availability(models_dir)
+    }
+
+    fn normalize_invariants(&mut self) {
+        let defaults = Self::default();
+        self.shortcut_key = self.shortcut_key.trim().to_string();
+        if self.shortcut_key.is_empty() {
+            self.shortcut_key = defaults.shortcut_key;
+        }
+        self.hands_free_chord = self.hands_free_chord.trim().to_string();
+        if self.hands_free_chord.is_empty() {
+            self.hands_free_chord = defaults.hands_free_chord;
+        }
+        self.verbatim_first = true;
+        self.attached_numbers_only = true;
     }
 }
