@@ -475,7 +475,36 @@ fn cli_take_stats_and_prune_takes_json_respect_settings_and_missing_dir() {
             "--takes-dir".into(),
             regular_file.as_os_str().to_os_string(),
         ],
+        vec![
+            "--prune-takes".into(),
+            "--takes-dir".into(),
+            takes_dir.as_os_str().to_os_string(),
+            "--settings".into(),
+            takes_dir.as_os_str().to_os_string(),
+        ],
     ];
+    #[cfg(unix)]
+    let failing_invocations = {
+        let mut list = failing_invocations;
+        let takes_symlink = dir.join("takes-symlink");
+        std::os::unix::fs::symlink(&takes_dir, &takes_symlink).expect("create takes symlink");
+        let settings_symlink = dir.join("settings-symlink.json");
+        std::os::unix::fs::symlink(&settings_path, &settings_symlink)
+            .expect("create settings symlink");
+        list.push(vec![
+            "--take-stats".into(),
+            "--takes-dir".into(),
+            takes_symlink.as_os_str().to_os_string(),
+        ]);
+        list.push(vec![
+            "--prune-takes".into(),
+            "--takes-dir".into(),
+            takes_dir.as_os_str().to_os_string(),
+            "--settings".into(),
+            settings_symlink.as_os_str().to_os_string(),
+        ]);
+        list
+    };
     for args in failing_invocations {
         let out = std::process::Command::new(pellin_bin())
             .args(&args)
