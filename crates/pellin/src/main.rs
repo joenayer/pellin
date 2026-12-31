@@ -5,11 +5,13 @@
 //! - `pellin --engine`: Isolated decode worker role communicating with the
 //!   supervisor via bounded NDJSON over `stdin`/`stdout`, exiting immediately
 //!   on `Shutdown` or `stdin` EOF.
+//! - `pellin --list-engines [--models-dir <DIR>]`: Inspects on-disk ASR model
+//!   pack availability as compact JSON.
 
 use std::env;
 use std::fs;
 use std::io::{self, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
@@ -17,6 +19,11 @@ use pellin_common::supervisor::WorkerHandle;
 use pellin_common::worker_ipc::{
     read_frame, write_frame, WorkerRequest, WorkerResponse, PROTOCOL_VERSION, WORKER_FLAG,
 };
+use pellin_core::decode::{
+    list_engine_availability, Engine, Recognizer, DEFAULT_NUM_THREADS, SAMPLE_RATE,
+};
+use pellin_core::prep;
+use pellin_core::wav;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -48,6 +55,12 @@ fn main() {
             backend.uses_webview(),
             pellin_ui::vocab::CAPSULE_HAS_LOGO
         );
+        return;
+    }
+
+    if args.first().map(String::as_str) == Some("--list-engines") {
+        let models_dir = resolve_models_dir(&args[1..]);
+        println!("{}", format_engines_json(&models_dir));
         return;
     }
 
@@ -94,6 +107,40 @@ impl TestHooks {
     }
 }
 
+#[derive(Debug, Clone)]
+struct WorkerConfig {
+    models_dir: PathBuf,
+    default_engine: Engine,
+    threads: u32,
+    hotwords_path: Option<PathBuf>,
+}
+
+impl WorkerConfig {
+    fn from_args(args: &[String]) -> Self {
+        let models_dir = resolve_models_dir(args);
+        let default_engine = flag_value(args, "--engine-id")
+            .or_else(|| env::var("PELLIN_ENGINE").ok())
+            .map(|s| Engine::from_config_str(&s))
+            .unwrap_or_default();
+        let threads = flag_value(args, "--threads")
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(DEFAULT_NUM_THREADS);
+        let hotwords_path = flag_value(args, "--hotwords").map(PathBuf::from);
+        Self {
+            models_dir,
+            default_engine,
+            threads,
+            hotwords_path,
+        }
+    }
+}
+
+struct LoadedRecognizer {
+    engine: Engine,
+    recognizer: Recognizer,
+}
+
 fn run_worker(args: &[String]) -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -101,6 +148,8 @@ fn run_worker(args: &[String]) -> io::Result<()> {
     let mut writer = stdout.lock();
 
     let hooks = TestHooks::from_args(args);
+    let worker_cfg = WorkerConfig::from_args(args);
+    let mut cached: Option<LoadedRecognizer> = None;
 
     write_frame(
         &mut writer,
@@ -121,7 +170,9 @@ fn run_worker(args: &[String]) -> io::Result<()> {
                 write_frame(&mut writer, &WorkerResponse::Pong { seq })?;
             }
             WorkerRequest::DecodeTake {
-                take_id, wav_path, ..
+                take_id,
+                wav_path,
+                model_hint,
             } => {
                 if hooks.crash_always {
                     process::exit(139);
@@ -135,8 +186,15 @@ fn run_worker(args: &[String]) -> io::Result<()> {
                 }
 
                 let start = Instant::now();
-                let resp =
-                    decode_wav_request(&take_id, &wav_path, hooks.mock_text.as_deref(), start);
+                let resp = decode_wav_request(
+                    &take_id,
+                    &wav_path,
+                    model_hint.as_deref(),
+                    &worker_cfg,
+                    &mut cached,
+                    hooks.mock_text.as_deref(),
+                    start,
+                );
                 write_frame(&mut writer, &resp)?;
             }
             WorkerRequest::Shutdown => {
@@ -150,6 +208,9 @@ fn run_worker(args: &[String]) -> io::Result<()> {
 fn decode_wav_request(
     take_id: &str,
     wav_path: &Path,
+    model_hint: Option<&str>,
+    worker_cfg: &WorkerConfig,
+    cached: &mut Option<LoadedRecognizer>,
     mock_text: Option<&str>,
     start: Instant,
 ) -> WorkerResponse {
@@ -169,25 +230,152 @@ fn decode_wav_request(
         };
     }
 
-    let raw_text = match mock_text {
-        Some(text) => text.to_string(),
-        None => {
+    if let Some(text) = mock_text {
+        let decode_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+        return WorkerResponse::Decoded {
+            take_id: take_id.to_string(),
+            raw_text: text.to_string(),
+            decode_ms,
+        };
+    }
+
+    let pcm = match wav::read_pcm16_mono_wav(wav_path) {
+        Ok(wav_data) => wav_data,
+        Err(err) => {
             return WorkerResponse::DecodeError {
                 take_id: take_id.to_string(),
-                message: "no ASR model loaded in headless worker".to_string(),
+                message: err.to_string(),
             };
         }
     };
 
+    if pcm.sample_rate != SAMPLE_RATE {
+        return WorkerResponse::DecodeError {
+            take_id: take_id.to_string(),
+            message: format!(
+                "unsupported wav sample rate {} Hz (expected {SAMPLE_RATE} Hz)",
+                pcm.sample_rate
+            ),
+        };
+    }
+
+    let target_engine = model_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Engine::from_config_str)
+        .unwrap_or(worker_cfg.default_engine);
+
+    let needs_load = cached
+        .as_ref()
+        .is_none_or(|loaded| loaded.engine != target_engine);
+
+    if needs_load {
+        // Drop the previous recognizer first to avoid holding two ONNX sessions in RAM.
+        *cached = None;
+        let load_res = match (&worker_cfg.hotwords_path, target_engine.supports_hotwords()) {
+            (Some(hw), true) if hw.is_file() => Recognizer::load_with_bias(
+                &worker_cfg.models_dir,
+                target_engine,
+                worker_cfg.threads,
+                hw,
+            ),
+            _ => Recognizer::load(&worker_cfg.models_dir, target_engine, worker_cfg.threads),
+        };
+        match load_res {
+            Ok(recognizer) => {
+                *cached = Some(LoadedRecognizer {
+                    engine: target_engine,
+                    recognizer,
+                });
+            }
+            Err(err) => {
+                return WorkerResponse::DecodeError {
+                    take_id: take_id.to_string(),
+                    message: format!("failed to load {}: {err}", target_engine.config_id()),
+                };
+            }
+        }
+    }
+
+    let Some(loaded) = cached.as_ref() else {
+        return WorkerResponse::DecodeError {
+            take_id: take_id.to_string(),
+            message: "recognizer cache unexpectedly empty".to_string(),
+        };
+    };
+
+    let prepared = if loaded.recognizer.is_biased() {
+        prep::with_decode_padding_no_head(&pcm.samples, SAMPLE_RATE as usize)
+    } else {
+        prep::with_decode_padding(&pcm.samples, SAMPLE_RATE as usize)
+    };
+    let samples_f32: Vec<f32> = prepared.iter().map(|&s| f32::from(s) / 32_768.0).collect();
+    let output = loaded.recognizer.decode(&samples_f32);
     let decode_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+
     WorkerResponse::Decoded {
         take_id: take_id.to_string(),
-        raw_text,
+        raw_text: output.text,
         decode_ms,
     }
 }
 
-#[cfg(debug_assertions)]
+fn resolve_models_dir(args: &[String]) -> PathBuf {
+    if let Some(dir) = flag_value(args, "--models-dir") {
+        return PathBuf::from(dir);
+    }
+    if let Ok(dir) = env::var("PELLIN_MODELS_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|parent| parent.join("models")))
+        .unwrap_or_else(|| PathBuf::from("models"))
+}
+
+fn format_engines_json(models_dir: &Path) -> String {
+    let entries = list_engine_availability(models_dir);
+    let mut out = String::from("[");
+    for (idx, item) in entries.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let missing: Vec<String> = item
+            .missing_files
+            .iter()
+            .map(|name| format!("\"{}\"", escape_json(name)))
+            .collect();
+        out.push_str(&format!(
+            "{{\"engine\":\"{}\",\"dir\":\"{}\",\"installed\":{},\"supports_hotwords\":{},\"missing_files\":[{}]}}",
+            escape_json(item.engine.config_id()),
+            escape_json(&item.dir.to_string_lossy()),
+            item.installed,
+            item.engine.supports_hotwords(),
+            missing.join(",")
+        ));
+    }
+    out.push(']');
+    out
+}
+
+fn escape_json(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }

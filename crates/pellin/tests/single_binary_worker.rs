@@ -121,3 +121,84 @@ fn exhausted_retries_leave_take_orphaned_with_intact_audio_for_try_again() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn list_engines_cli_reports_installed_and_missing_packs() {
+    let dir = unique_temp_dir("list-engines");
+    let cohere_dir = dir.join("cohere-transcribe-2.0-nano-int8");
+    std::fs::create_dir_all(&cohere_dir).unwrap();
+    std::fs::write(cohere_dir.join("cohere-encoder.int8.onnx"), b"enc").unwrap();
+    std::fs::write(cohere_dir.join("cohere-decoder.int8.onnx"), b"dec").unwrap();
+    std::fs::write(cohere_dir.join("tokens.txt"), b"<unk> 0\n").unwrap();
+
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--list-engines", "--models-dir"])
+        .arg(&dir)
+        .output()
+        .expect("run pellin --list-engines");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("\"cohere-2-nano\""), "stdout: {stdout}");
+    assert!(stdout.contains("\"installed\":true"), "stdout: {stdout}");
+    assert!(stdout.contains("\"parakeet-v2\""), "stdout: {stdout}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn real_worker_validates_wav_and_reports_missing_model_files_while_staying_alive() {
+    let dir = unique_temp_dir("real-worker");
+    let models_dir = dir.join("models");
+    std::fs::create_dir_all(&models_dir).unwrap();
+
+    let valid_wav = dir.join("valid_16k.wav");
+    let pcm_bytes = pellin_core::wav::encode_pcm16_mono_wav(16_000, &[0i16; 1600]);
+    std::fs::write(&valid_wav, &pcm_bytes).unwrap();
+
+    let wrong_rate_wav = dir.join("rate_44100.wav");
+    let bad_rate_bytes = pellin_core::wav::encode_pcm16_mono_wav(44_100, &[0i16; 1600]);
+    std::fs::write(&wrong_rate_wav, &bad_rate_bytes).unwrap();
+
+    let models_arg = models_dir.to_string_lossy().to_string();
+    let mut worker =
+        WorkerHandle::spawn_exe(&pellin_bin(), &["--models-dir", &models_arg]).unwrap();
+
+    // Wrong sample rate rejected before model load; worker stays alive.
+    let resp_rate = worker
+        .decode_take("t-rate", &wrong_rate_wav, Some("cohere-2-nano".into()))
+        .unwrap();
+    match resp_rate {
+        pellin_common::worker_ipc::WorkerResponse::DecodeError { take_id, message } => {
+            assert_eq!(take_id, "t-rate");
+            assert!(
+                message.contains("16000"),
+                "expected 16000 Hz requirement in: {message}"
+            );
+        }
+        other => panic!("expected DecodeError for 44100 Hz wav, got {other:?}"),
+    }
+
+    // Valid 16 kHz WAV with missing Cohere model files reports exact missing file name.
+    let resp_missing = worker
+        .decode_take("t-missing", &valid_wav, Some("cohere-2-nano".into()))
+        .unwrap();
+    match resp_missing {
+        pellin_common::worker_ipc::WorkerResponse::DecodeError { take_id, message } => {
+            assert_eq!(take_id, "t-missing");
+            assert!(
+                message.contains("cohere-encoder.int8.onnx"),
+                "expected missing cohere model filename in: {message}"
+            );
+        }
+        other => panic!("expected DecodeError for missing model, got {other:?}"),
+    }
+
+    // Worker must still be healthy and answer Ping + Shutdown.
+    assert_eq!(worker.ping(99).unwrap(), 99);
+    worker.shutdown().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
