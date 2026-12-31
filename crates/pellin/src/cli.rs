@@ -520,8 +520,35 @@ fn read_bounded_regular_text(path: &Path, max_bytes: u64) -> io::Result<String> 
         ));
     }
     let file = fs::File::open(path)?;
+    let open_meta = file.metadata()?;
+    if !open_meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("input path is not a regular file: {}", path.display()),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.dev(), meta.ino()) != (open_meta.dev(), open_meta.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("input file changed during open: {}", path.display()),
+            ));
+        }
+    }
+    if open_meta.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "input file exceeds maximum size ({max_bytes} bytes): {}",
+                path.display()
+            ),
+        ));
+    }
     let mut bytes = Vec::new();
-    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

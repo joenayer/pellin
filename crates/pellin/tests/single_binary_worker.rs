@@ -1211,8 +1211,10 @@ fn cli_import_words_imports_active_and_staged_and_enforces_guards() {
     assert!(list_stdout.contains(r#""written":"Kling""#));
     assert!(list_stdout.contains(r#""status":"staged""#));
 
-    // 4) Error guards: missing input, directory input, oversized input, duplicate flags, unknown flag, Unix symlinks.
+    // 4) Error guards: missing input, directory input, oversized input, invalid UTF-8, duplicate flags, unknown flag, Unix live & dangling symlinks.
     let missing_txt = dir.join("missing.txt");
+    let invalid_utf8_txt = dir.join("invalid-utf8.txt");
+    std::fs::write(&invalid_utf8_txt, [0xff_u8, 0xfe]).unwrap();
     let oversized_txt = dir.join("oversized.txt");
     std::fs::write(
         &oversized_txt,
@@ -1241,6 +1243,15 @@ fn cli_import_words_imports_active_and_staged_and_enforces_guards() {
                 dict_path.as_os_str().to_os_string(),
             ],
             "not a regular file",
+        ),
+        (
+            vec![
+                "--import-words".into(),
+                invalid_utf8_txt.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "not valid UTF-8",
         ),
         (
             vec![
@@ -1284,8 +1295,13 @@ fn cli_import_words_imports_active_and_staged_and_enforces_guards() {
     {
         let txt_link = dir.join("txt-link.txt");
         std::os::unix::fs::symlink(&corrections_active, &txt_link).expect("txt symlink");
+        let dangling_txt_link = dir.join("dangling-txt-link.txt");
+        std::os::unix::fs::symlink(&missing_txt, &dangling_txt_link).expect("dangling txt symlink");
         let dict_link = dir.join("dict-link.json");
         std::os::unix::fs::symlink(&dict_path, &dict_link).expect("dict symlink");
+        let dangling_dict_link = dir.join("dangling-dict-link.json");
+        std::os::unix::fs::symlink(dir.join("missing-dict.json"), &dangling_dict_link)
+            .expect("dangling dict symlink");
         failing_cases.push((
             vec![
                 "--import-words".into(),
@@ -1298,9 +1314,27 @@ fn cli_import_words_imports_active_and_staged_and_enforces_guards() {
         failing_cases.push((
             vec![
                 "--import-words".into(),
+                dangling_txt_link.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "must not be a symlink",
+        ));
+        failing_cases.push((
+            vec![
+                "--import-words".into(),
                 corrections_active.as_os_str().to_os_string(),
                 "--dictionary".into(),
                 dict_link.as_os_str().to_os_string(),
+            ],
+            "must not be a symlink",
+        ));
+        failing_cases.push((
+            vec![
+                "--import-words".into(),
+                corrections_active.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                dangling_dict_link.as_os_str().to_os_string(),
             ],
             "must not be a symlink",
         ));
