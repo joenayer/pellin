@@ -214,23 +214,22 @@ fn decode_wav_request(
     mock_text: Option<&str>,
     start: Instant,
 ) -> WorkerResponse {
-    let meta = match fs::metadata(wav_path) {
-        Ok(m) => m,
-        Err(err) => {
+    if let Some(text) = mock_text {
+        let meta = match fs::metadata(wav_path) {
+            Ok(m) => m,
+            Err(err) => {
+                return WorkerResponse::DecodeError {
+                    take_id: take_id.to_string(),
+                    message: format!("cannot read wav {}: {err}", wav_path.display()),
+                };
+            }
+        };
+        if meta.len() == 0 {
             return WorkerResponse::DecodeError {
                 take_id: take_id.to_string(),
-                message: format!("cannot read wav {}: {err}", wav_path.display()),
+                message: "wav file is empty".to_string(),
             };
         }
-    };
-    if meta.len() == 0 {
-        return WorkerResponse::DecodeError {
-            take_id: take_id.to_string(),
-            message: "wav file is empty".to_string(),
-        };
-    }
-
-    if let Some(text) = mock_text {
         let decode_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
         return WorkerResponse::Decoded {
             take_id: take_id.to_string(),
@@ -279,6 +278,13 @@ fn decode_wav_request(
                 worker_cfg.threads,
                 hw,
             ),
+            (Some(hw), true) => {
+                eprintln!(
+                    "pellin --engine warning: hotwords file {} not found; falling back to greedy decode",
+                    hw.display()
+                );
+                Recognizer::load(&worker_cfg.models_dir, target_engine, worker_cfg.threads)
+            }
             _ => Recognizer::load(&worker_cfg.models_dir, target_engine, worker_cfg.threads),
         };
         match load_res {
@@ -309,8 +315,7 @@ fn decode_wav_request(
     } else {
         prep::with_decode_padding(&pcm.samples, SAMPLE_RATE as usize)
     };
-    let samples_f32: Vec<f32> = prepared.iter().map(|&s| f32::from(s) / 32_768.0).collect();
-    let output = loaded.recognizer.decode(&samples_f32);
+    let output = loaded.recognizer.decode_i16(&prepared);
     let decode_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
 
     WorkerResponse::Decoded {
@@ -376,6 +381,66 @@ fn escape_json(raw: &str) -> String {
     out
 }
 
+/// Extracts the non-empty value for a CLI option supporting both `--flag value`
+/// and `--flag=value`. Rejects empty values and rejects a subsequent `--flag`
+/// token being mistaken for a value.
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
-    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+    let prefix = format!("{flag}=");
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if let Some(val) = arg.strip_prefix(&prefix) {
+            if !val.is_empty() && !val.starts_with("--") {
+                return Some(val.to_string());
+            }
+            return None;
+        }
+        if arg == flag {
+            return args
+                .get(i + 1)
+                .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                .cloned();
+        }
+        i += 1;
+    }
+    None
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::{escape_json, flag_value};
+
+    fn vec_s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn flag_value_handles_equals_and_rejects_empty_or_next_flag() {
+        assert_eq!(
+            flag_value(&vec_s(&["--models-dir", "/tmp/m"]), "--models-dir").as_deref(),
+            Some("/tmp/m")
+        );
+        assert_eq!(
+            flag_value(&vec_s(&["--models-dir=/tmp/m"]), "--models-dir").as_deref(),
+            Some("/tmp/m")
+        );
+        assert_eq!(
+            flag_value(&vec_s(&["--models-dir", "--other-flag"]), "--models-dir"),
+            None
+        );
+        assert_eq!(
+            flag_value(&vec_s(&["--models-dir", ""]), "--models-dir"),
+            None
+        );
+        assert_eq!(flag_value(&vec_s(&["--models-dir="]), "--models-dir"), None);
+        assert_eq!(flag_value(&vec_s(&["--models-dir"]), "--models-dir"), None);
+    }
+
+    #[test]
+    fn escape_json_escapes_quotes_backslashes_and_controls() {
+        assert_eq!(
+            escape_json("C:\\models\\\"cohere\"\n\t\x07"),
+            "C:\\\\models\\\\\\\"cohere\\\"\\n\\t\\u0007"
+        );
+    }
 }

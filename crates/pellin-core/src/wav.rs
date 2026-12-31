@@ -6,7 +6,8 @@
 //! metadata chunks).
 
 use std::fmt;
-use std::fs;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 /// Hard upper bound (64 MiB, ~35 minutes of 16 kHz mono PCM16) on a single WAV file.
@@ -62,22 +63,44 @@ impl From<std::io::Error> for WavError {
 }
 
 /// Reads and parses a 16-bit mono PCM WAV file from disk with a 64 MiB size cap.
+///
+/// Opens the path once, verifies the open descriptor refers to a regular file
+/// (rejecting directories, FIFOs, and special devices), and bounds the read
+/// strictly via [`Read::take`] to eliminate metadata-to-read TOCTOU races.
 pub fn read_pcm16_mono_wav(path: &Path) -> Result<PcmWav, WavError> {
-    let meta = fs::metadata(path)?;
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(WavError::InvalidHeader(
+            "wav path is not a regular file".to_string(),
+        ));
+    }
     if meta.len() > MAX_WAV_BYTES as u64 {
         return Err(WavError::TooLarge {
             size_bytes: meta.len(),
             max_bytes: MAX_WAV_BYTES,
         });
     }
-    let bytes = fs::read(path)?;
+
+    let limit = (MAX_WAV_BYTES as u64).saturating_add(1);
+    let initial_cap = usize::try_from(meta.len()).unwrap_or(0).min(MAX_WAV_BYTES);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    file.take(limit).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_WAV_BYTES {
+        return Err(WavError::TooLarge {
+            size_bytes: bytes.len() as u64,
+            max_bytes: MAX_WAV_BYTES,
+        });
+    }
     parse_pcm16_mono_wav(&bytes)
 }
 
 /// Parses a 16-bit signed linear PCM mono RIFF/WAVE buffer.
 ///
-/// Tolerates arbitrary RIFF chunks (`JUNK`, `LIST`, `INFO`, etc.) in any order
-/// and handles RIFF even-byte chunk padding without panicking or overflowing.
+/// Tolerates arbitrary RIFF metadata chunks (`JUNK`, `LIST`, `INFO`, etc.) in
+/// any order and handles RIFF even-byte chunk padding without panicking or
+/// overflowing, while rejecting duplicate `fmt `/`data` chunks and trailing
+/// truncated bytes.
 pub fn parse_pcm16_mono_wav(bytes: &[u8]) -> Result<PcmWav, WavError> {
     if bytes.len() > MAX_WAV_BYTES {
         return Err(WavError::TooLarge {
@@ -95,7 +118,19 @@ pub fn parse_pcm16_mono_wav(bytes: &[u8]) -> Result<PcmWav, WavError> {
     let mut data_slice: Option<&[u8]> = None;
 
     let mut pos: usize = 12;
-    while pos.checked_add(8).is_some_and(|end| end <= bytes.len()) {
+    while pos < bytes.len() {
+        let Some(header_end) = pos.checked_add(8) else {
+            return Err(WavError::Truncated(
+                "chunk header offset overflow".to_string(),
+            ));
+        };
+        if header_end > bytes.len() {
+            return Err(WavError::Truncated(format!(
+                "trailing {} byte(s) after final RIFF chunk",
+                bytes.len() - pos
+            )));
+        }
+
         let chunk_id = &bytes[pos..pos + 4];
         let chunk_len = u32::from_le_bytes([
             bytes[pos + 4],
@@ -103,7 +138,7 @@ pub fn parse_pcm16_mono_wav(bytes: &[u8]) -> Result<PcmWav, WavError> {
             bytes[pos + 6],
             bytes[pos + 7],
         ]) as usize;
-        let data_start = pos + 8;
+        let data_start = header_end;
         let Some(data_end) = data_start.checked_add(chunk_len) else {
             return Err(WavError::Truncated("chunk length overflow".to_string()));
         };
@@ -116,6 +151,9 @@ pub fn parse_pcm16_mono_wav(bytes: &[u8]) -> Result<PcmWav, WavError> {
 
         let payload = &bytes[data_start..data_end];
         if chunk_id == b"fmt " {
+            if sample_rate.is_some() {
+                return Err(WavError::InvalidHeader("duplicate fmt chunk".to_string()));
+            }
             if payload.len() < 16 {
                 return Err(WavError::InvalidHeader(
                     "fmt chunk shorter than 16 bytes".to_string(),
@@ -124,6 +162,8 @@ pub fn parse_pcm16_mono_wav(bytes: &[u8]) -> Result<PcmWav, WavError> {
             let audio_format = u16::from_le_bytes([payload[0], payload[1]]);
             let channels = u16::from_le_bytes([payload[2], payload[3]]);
             let rate = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+            let byte_rate = u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]);
+            let block_align = u16::from_le_bytes([payload[12], payload[13]]);
             let bits_per_sample = u16::from_le_bytes([payload[14], payload[15]]);
 
             if audio_format != 1 {
@@ -146,8 +186,22 @@ pub fn parse_pcm16_mono_wav(bytes: &[u8]) -> Result<PcmWav, WavError> {
                     "sample rate must be non-zero".to_string(),
                 ));
             }
+            if block_align != 2 {
+                return Err(WavError::InvalidHeader(format!(
+                    "expected block_align 2 for 16-bit mono PCM, got {block_align}"
+                )));
+            }
+            let expected_byte_rate = rate.saturating_mul(2);
+            if byte_rate != expected_byte_rate {
+                return Err(WavError::InvalidHeader(format!(
+                    "expected byte_rate {expected_byte_rate}, got {byte_rate}"
+                )));
+            }
             sample_rate = Some(rate);
         } else if chunk_id == b"data" {
+            if data_slice.is_some() {
+                return Err(WavError::InvalidHeader("duplicate data chunk".to_string()));
+            }
             data_slice = Some(payload);
         }
 
@@ -183,10 +237,15 @@ pub fn parse_pcm16_mono_wav(bytes: &[u8]) -> Result<PcmWav, WavError> {
 }
 
 /// Encodes 16-bit mono PCM samples into a canonical 44-byte-header RIFF/WAVE buffer.
+///
+/// Guarantees the emitted RIFF/`data` header lengths match the written payload
+/// even if an oversized slice were ever passed.
 #[must_use]
 pub fn encode_pcm16_mono_wav(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
-    let data_len = u32::try_from(samples.len().saturating_mul(2)).unwrap_or(u32::MAX - 36);
-    let riff_len = 36u32.saturating_add(data_len);
+    let max_samples = ((u32::MAX - 36) / 2) as usize;
+    let writable = &samples[..samples.len().min(max_samples)];
+    let data_len = (writable.len() * 2) as u32;
+    let riff_len = 36u32 + data_len;
     let byte_rate = sample_rate.saturating_mul(2);
 
     let mut out = Vec::with_capacity(44 + data_len as usize);
@@ -203,7 +262,7 @@ pub fn encode_pcm16_mono_wav(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
     out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
-    for &s in samples {
+    for &s in writable {
         out.extend_from_slice(&s.to_le_bytes());
     }
     out

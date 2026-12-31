@@ -123,3 +123,106 @@ fn engine_availability_reports_missing_zero_byte_and_installed_packs() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wav_rejects_malformed_chunks_duplicates_trailing_bytes_and_non_regular_paths() {
+    // chunk_len == u32::MAX must return Truncated without overflowing.
+    let mut overflow = encode_pcm16_mono_wav(SAMPLE_RATE, &[1, 2]);
+    overflow[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(matches!(
+        parse_pcm16_mono_wav(&overflow),
+        Err(WavError::Truncated(_))
+    ));
+
+    // fmt shorter than 16 bytes
+    let mut short_fmt = Vec::new();
+    short_fmt.extend_from_slice(
+        b"RIFF\x14\x00\x00\x00WAVEfmt \x08\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00",
+    );
+    assert!(matches!(
+        parse_pcm16_mono_wav(&short_fmt),
+        Err(WavError::InvalidHeader(_))
+    ));
+
+    // sample_rate == 0
+    let zero_rate = encode_pcm16_mono_wav(0, &[1, 2]);
+    assert!(matches!(
+        parse_pcm16_mono_wav(&zero_rate),
+        Err(WavError::InvalidHeader(_))
+    ));
+
+    // bits_per_sample != 16 (e.g. 24-bit)
+    let mut bit24 = encode_pcm16_mono_wav(SAMPLE_RATE, &[1, 2]);
+    bit24[34..36].copy_from_slice(&24u16.to_le_bytes());
+    assert!(matches!(
+        parse_pcm16_mono_wav(&bit24),
+        Err(WavError::UnsupportedFormat(_))
+    ));
+
+    // bad block_align (4 instead of 2)
+    let mut bad_align = encode_pcm16_mono_wav(SAMPLE_RATE, &[1, 2]);
+    bad_align[32..34].copy_from_slice(&4u16.to_le_bytes());
+    assert!(matches!(
+        parse_pcm16_mono_wav(&bad_align),
+        Err(WavError::InvalidHeader(_))
+    ));
+
+    // bad byte_rate
+    let mut bad_rate = encode_pcm16_mono_wav(SAMPLE_RATE, &[1, 2]);
+    bad_rate[28..32].copy_from_slice(&999u32.to_le_bytes());
+    assert!(matches!(
+        parse_pcm16_mono_wav(&bad_rate),
+        Err(WavError::InvalidHeader(_))
+    ));
+
+    // missing data chunk (only fmt)
+    let only_fmt = encode_pcm16_mono_wav(SAMPLE_RATE, &[1, 2])[..36].to_vec();
+    assert!(matches!(
+        parse_pcm16_mono_wav(&only_fmt),
+        Err(WavError::InvalidHeader(_))
+    ));
+
+    // odd byte count in data chunk
+    let mut odd_data = encode_pcm16_mono_wav(SAMPLE_RATE, &[1, 2]);
+    odd_data[40..44].copy_from_slice(&3u32.to_le_bytes());
+    odd_data.truncate(47);
+    assert!(matches!(
+        parse_pcm16_mono_wav(&odd_data),
+        Err(WavError::Truncated(_))
+    ));
+
+    // duplicate data chunk
+    let base = encode_pcm16_mono_wav(SAMPLE_RATE, &[1, 2]);
+    let mut dup_data = base.clone();
+    dup_data.extend_from_slice(&base[36..]);
+    assert!(matches!(
+        parse_pcm16_mono_wav(&dup_data),
+        Err(WavError::InvalidHeader(_))
+    ));
+
+    // duplicate fmt chunk
+    let mut dup_fmt = Vec::new();
+    dup_fmt.extend_from_slice(&base[..36]);
+    dup_fmt.extend_from_slice(&base[12..36]);
+    dup_fmt.extend_from_slice(&base[36..]);
+    assert!(matches!(
+        parse_pcm16_mono_wav(&dup_fmt),
+        Err(WavError::InvalidHeader(_))
+    ));
+
+    // trailing 3-byte garbage after final chunk
+    let mut trailing = base.clone();
+    trailing.extend_from_slice(b"xyz");
+    assert!(matches!(
+        parse_pcm16_mono_wav(&trailing),
+        Err(WavError::Truncated(_))
+    ));
+
+    // directory passed to read_pcm16_mono_wav must be rejected as non-regular file
+    let dir = temp_dir("dir-as-wav");
+    assert!(matches!(
+        read_pcm16_mono_wav(&dir),
+        Err(WavError::InvalidHeader(_))
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}

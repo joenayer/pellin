@@ -314,7 +314,10 @@ impl Recognizer {
         let root = models_root.join(engine.model_dir_name());
         for filename in engine.required_model_files() {
             let path = root.join(filename);
-            if !path.exists() {
+            let ready = std::fs::metadata(&path)
+                .map(|m| m.is_file() && m.len() > 0)
+                .unwrap_or(false);
+            if !ready {
                 return Err(DecodeError::MissingModelFile { path });
             }
         }
@@ -641,7 +644,19 @@ mod tests {
             other => panic!("unexpected error: {other:?}"),
         }
 
+        // Zero-byte file must still be rejected as missing.
         std::fs::write(model_dir.join("cohere-encoder.int8.onnx"), b"").unwrap();
+        let err = Recognizer::load(&dir, Engine::CohereTranscribe2Nano, 4)
+            .err()
+            .expect("empty encoder must fail");
+        match err {
+            DecodeError::MissingModelFile { path } => {
+                assert!(path.ends_with("cohere-encoder.int8.onnx"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        std::fs::write(model_dir.join("cohere-encoder.int8.onnx"), b"stub").unwrap();
         let err = Recognizer::load(&dir, Engine::CohereTranscribe2Nano, 4)
             .err()
             .expect("missing decoder must fail");
@@ -652,7 +667,7 @@ mod tests {
             other => panic!("unexpected error: {other:?}"),
         }
 
-        std::fs::write(model_dir.join("cohere-decoder.int8.onnx"), b"").unwrap();
+        std::fs::write(model_dir.join("cohere-decoder.int8.onnx"), b"stub").unwrap();
         let err = Recognizer::load(&dir, Engine::CohereTranscribe2Nano, 4)
             .err()
             .expect("missing tokens must fail");

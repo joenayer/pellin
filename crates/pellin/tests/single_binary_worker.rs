@@ -125,15 +125,16 @@ fn exhausted_retries_leave_take_orphaned_with_intact_audio_for_try_again() {
 #[test]
 fn list_engines_cli_reports_installed_and_missing_packs() {
     let dir = unique_temp_dir("list-engines");
-    let cohere_dir = dir.join("cohere-transcribe-2.0-nano-int8");
+    let special = dir.join("models with spaces");
+    let cohere_dir = special.join("cohere-transcribe-2.0-nano-int8");
     std::fs::create_dir_all(&cohere_dir).unwrap();
     std::fs::write(cohere_dir.join("cohere-encoder.int8.onnx"), b"enc").unwrap();
     std::fs::write(cohere_dir.join("cohere-decoder.int8.onnx"), b"dec").unwrap();
     std::fs::write(cohere_dir.join("tokens.txt"), b"<unk> 0\n").unwrap();
 
+    let models_eq = format!("--models-dir={}", special.display());
     let out = std::process::Command::new(pellin_bin())
-        .args(["--list-engines", "--models-dir"])
-        .arg(&dir)
+        .args(["--list-engines", &models_eq])
         .output()
         .expect("run pellin --list-engines");
     assert!(
@@ -142,9 +143,20 @@ fn list_engines_cli_reports_installed_and_missing_packs() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(stdout.contains("\"cohere-2-nano\""), "stdout: {stdout}");
-    assert!(stdout.contains("\"installed\":true"), "stdout: {stdout}");
-    assert!(stdout.contains("\"parakeet-v2\""), "stdout: {stdout}");
+    let trimmed = stdout.trim();
+    assert!(
+        trimmed.starts_with('[') && trimmed.ends_with(']'),
+        "stdout: {trimmed}"
+    );
+    assert!(
+        trimmed.contains("\"engine\":\"cohere-2-nano\""),
+        "stdout: {trimmed}"
+    );
+    assert!(trimmed.contains("\"installed\":true"), "stdout: {trimmed}");
+    assert!(
+        trimmed.contains("\"engine\":\"parakeet-v2\""),
+        "stdout: {trimmed}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
