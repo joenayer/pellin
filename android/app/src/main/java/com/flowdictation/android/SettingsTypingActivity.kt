@@ -317,5 +317,7 @@ class SettingsTypingActivity : FlowActivity() {
     } catch (_: Exception) {
         message("Could not update the floating microphone. Reopen ${Brand.NAME} and try again.")
         false
+    } finally {
+        PellinQuickSettingsTileService.requestRefresh(this)
     }
 }

@@ -275,6 +275,7 @@ class DictationService : Service(), DictationListener {
                             showFailureAttempts = 0
                             prefs.bubbleEnabled = false
                             prefs.bubbleDisabledReason = verdict.disabledReason
+                            PellinQuickSettingsTileService.requestRefresh(this)
                             DictationEvents.emitError(
                                 getString(R.string.bubble_off_overlay_permission_removed))
                         }
@@ -1271,6 +1272,7 @@ class DictationService : Service(), DictationListener {
             else R.string.notif_ready,
             Brand.NAME,
         ))
+        PellinQuickSettingsTileService.requestRefresh(this)
         maybeStop()
     }
 
