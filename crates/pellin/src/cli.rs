@@ -1,5 +1,5 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
-//! `--delete-take`, `--prune-takes`, `--show-settings`, `--list-words`).
+//! `--delete-take`, `--prune-takes`, `--show-settings`, `--list-words`, `--export-words`).
 
 use std::env;
 use std::fs;
@@ -105,6 +105,18 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
             }
             true
         }
+        "--export-words" => {
+            match parse_single_path_flag(&args[1..], "--dictionary")
+                .and_then(|dict_path| run_list_words(dict_path.as_deref()))
+            {
+                Ok(store) => print!("{}", store.export_corrections_txt()),
+                Err(err) => {
+                    eprintln!("pellin --export-words failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
         _ => false,
     }
 }
@@ -152,6 +164,28 @@ fn default_dictionary_path() -> PathBuf {
     default_path_from_env_or_exe("PELLIN_DICTIONARY_PATH", "dictionary.json")
 }
 
+fn assign_unique_path(
+    slot: &mut Option<PathBuf>,
+    flag: &str,
+    val: &str,
+    kind: &str,
+) -> io::Result<()> {
+    if slot.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("duplicate `{flag}` flag"),
+        ));
+    }
+    if val.trim().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{flag} requires a non-empty {kind} path"),
+        ));
+    }
+    *slot = Some(PathBuf::from(val));
+    Ok(())
+}
+
 fn parse_single_path_flag(args: &[String], flag: &str) -> io::Result<Option<PathBuf>> {
     let prefix = format!("{flag}=");
     let mut path: Option<PathBuf> = None;
@@ -166,22 +200,10 @@ fn parse_single_path_flag(args: &[String], flag: &str) -> io::Result<Option<Path
                     format!("{flag} requires a non-empty file path"),
                 )
             })?;
-            if val.trim().is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("{flag} requires a non-empty file path"),
-                ));
-            }
-            path = Some(PathBuf::from(val));
+            assign_unique_path(&mut path, flag, val, "file")?;
             i += 2;
         } else if let Some(val) = arg.strip_prefix(&prefix) {
-            if val.trim().is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("{flag} requires a non-empty file path"),
-                ));
-            }
-            path = Some(PathBuf::from(val));
+            assign_unique_path(&mut path, flag, val, "file")?;
             i += 1;
         } else {
             return Err(io::Error::new(
@@ -211,22 +233,10 @@ fn parse_take_cli_args(
                     "--takes-dir requires a non-empty directory path",
                 )
             })?;
-            if val.trim().is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "--takes-dir requires a non-empty directory path",
-                ));
-            }
-            takes_dir = Some(PathBuf::from(val));
+            assign_unique_path(&mut takes_dir, "--takes-dir", val, "directory")?;
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--takes-dir=") {
-            if val.trim().is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "--takes-dir requires a non-empty directory path",
-                ));
-            }
-            takes_dir = Some(PathBuf::from(val));
+            assign_unique_path(&mut takes_dir, "--takes-dir", val, "directory")?;
             i += 1;
         } else if arg == "--settings" {
             if !allow_settings {
@@ -241,13 +251,7 @@ fn parse_take_cli_args(
                     "--settings requires a non-empty file path",
                 )
             })?;
-            if val.trim().is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "--settings requires a non-empty file path",
-                ));
-            }
-            settings_path = Some(PathBuf::from(val));
+            assign_unique_path(&mut settings_path, "--settings", val, "file")?;
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--settings=") {
             if !allow_settings {
@@ -256,13 +260,7 @@ fn parse_take_cli_args(
                     "--settings is only supported with --prune-takes",
                 ));
             }
-            if val.trim().is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "--settings requires a non-empty file path",
-                ));
-            }
-            settings_path = Some(PathBuf::from(val));
+            assign_unique_path(&mut settings_path, "--settings", val, "file")?;
             i += 1;
         } else {
             return Err(io::Error::new(
@@ -290,22 +288,10 @@ fn parse_delete_take_cli_args(args: &[String]) -> io::Result<(String, PathBuf)> 
                     "--takes-dir requires a non-empty directory path",
                 )
             })?;
-            if val.trim().is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "--takes-dir requires a non-empty directory path",
-                ));
-            }
-            takes_dir = Some(PathBuf::from(val));
+            assign_unique_path(&mut takes_dir, "--takes-dir", val, "directory")?;
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--takes-dir=") {
-            if val.trim().is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "--takes-dir requires a non-empty directory path",
-                ));
-            }
-            takes_dir = Some(PathBuf::from(val));
+            assign_unique_path(&mut takes_dir, "--takes-dir", val, "directory")?;
             i += 1;
         } else if arg.starts_with('-') {
             return Err(io::Error::new(

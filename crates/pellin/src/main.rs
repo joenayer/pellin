@@ -20,6 +20,8 @@
 //!   `SettingsModel` (with ADR-004 invariants enforced) as compact JSON.
 //! - `pellin --list-words [--dictionary <PATH>]`: Lists `My words` dictionary
 //!   entries (`Active` and `Staged`) as compact JSON.
+//! - `pellin --export-words [--dictionary <PATH>]`: Exports active `My words`
+//!   rules in `corrections.txt` format.
 
 mod cli;
 

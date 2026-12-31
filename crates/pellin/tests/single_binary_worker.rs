@@ -942,3 +942,154 @@ fn cli_show_settings_and_list_words_json_and_security_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_rejects_duplicate_path_flags_and_exports_words_corrections_txt() {
+    let dir = unique_temp_dir("cli_dup_flags_and_export");
+    std::fs::create_dir_all(&dir).unwrap();
+    let takes_a = dir.join("takes_a");
+    let takes_b = dir.join("takes_b");
+    std::fs::create_dir_all(&takes_a).unwrap();
+    std::fs::create_dir_all(&takes_b).unwrap();
+    let settings_a = dir.join("settings_a.json");
+    let settings_b = dir.join("settings_b.json");
+    pellin_ui::sheets::SettingsModel::default()
+        .save_atomic(&settings_a)
+        .unwrap();
+    pellin_ui::sheets::SettingsModel::default()
+        .save_atomic(&settings_b)
+        .unwrap();
+
+    let dict_path = dir.join("dictionary.json");
+    let mut dict = pellin_core::dictionary::DictionaryStore::new();
+    dict.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "w-1".into(),
+        spoken: vec!["Veeqo".into()],
+        written: "Veeqo".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: true,
+        status: pellin_core::dictionary::EntryStatus::Active,
+        source: pellin_core::dictionary::EntrySource::Manual,
+    });
+    dict.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "w-2".into(),
+        spoken: vec!["c sharp".into()],
+        written: "C#".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: true,
+        status: pellin_core::dictionary::EntryStatus::Active,
+        source: pellin_core::dictionary::EntrySource::Manual,
+    });
+    dict.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "w-3".into(),
+        spoken: vec!["staged term".into()],
+        written: "Staged Term".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: true,
+        status: pellin_core::dictionary::EntryStatus::Staged,
+        source: pellin_core::dictionary::EntrySource::Suggested,
+    });
+    dict.save_atomic_json(&dict_path).unwrap();
+
+    // 1) --export-words exports active rules in corrections.txt format (excluding Staged).
+    let out_export = std::process::Command::new(pellin_bin())
+        .args(["--export-words", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --export-words --dictionary");
+    assert!(
+        out_export.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_export.stderr)
+    );
+    let exported = String::from_utf8_lossy(&out_export.stdout);
+    assert_eq!(exported, "Veeqo\nc sharp -> C#\n");
+
+    // 2) --export-words with missing default PELLIN_DICTIONARY_PATH prints empty output without creating file.
+    let missing_dict = dir.join("missing-export-dict.json");
+    let out_default_export = std::process::Command::new(pellin_bin())
+        .arg("--export-words")
+        .env("PELLIN_DICTIONARY_PATH", &missing_dict)
+        .output()
+        .expect("run --export-words default");
+    assert!(
+        out_default_export.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_default_export.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out_default_export.stdout).is_empty());
+    assert!(!missing_dict.exists());
+
+    // 3) Duplicate path flags are rejected across all CLI subcommands (including mixed --flag / --flag=).
+    let dup_cases: Vec<Vec<std::ffi::OsString>> = vec![
+        vec![
+            "--take-stats".into(),
+            "--takes-dir".into(),
+            takes_a.as_os_str().to_os_string(),
+            "--takes-dir".into(),
+            takes_b.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--list-takes".into(),
+            format!("--takes-dir={}", takes_a.display()).into(),
+            "--takes-dir".into(),
+            takes_b.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--delete-take".into(),
+            "take-1".into(),
+            "--takes-dir".into(),
+            takes_a.as_os_str().to_os_string(),
+            format!("--takes-dir={}", takes_b.display()).into(),
+        ],
+        vec![
+            "--prune-takes".into(),
+            "--takes-dir".into(),
+            takes_a.as_os_str().to_os_string(),
+            "--settings".into(),
+            settings_a.as_os_str().to_os_string(),
+            "--settings".into(),
+            settings_b.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--show-settings".into(),
+            "--settings".into(),
+            settings_a.as_os_str().to_os_string(),
+            format!("--settings={}", settings_b.display()).into(),
+        ],
+        vec![
+            "--list-words".into(),
+            "--dictionary".into(),
+            dict_path.as_os_str().to_os_string(),
+            "--dictionary".into(),
+            dict_path.as_os_str().to_os_string(),
+        ],
+        vec![
+            "--export-words".into(),
+            "--dictionary".into(),
+            dict_path.as_os_str().to_os_string(),
+            format!("--dictionary={}", dict_path.display()).into(),
+        ],
+        vec![
+            "--export-words".into(),
+            "--dictionary".into(),
+            missing_dict.as_os_str().to_os_string(),
+        ],
+    ];
+    for args in dup_cases {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("run duplicate/failing CLI case");
+        assert!(
+            !out.status.success(),
+            "expected failure for args={args:?}, got stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

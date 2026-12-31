@@ -300,3 +300,42 @@ fn load_json_rejects_directory_oversized_and_unix_symlink() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn load_json_enforces_exact_max_dictionary_bytes_boundary() {
+    let dir = std::env::temp_dir().join(format!(
+        "pellin_dict_exact_cap_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let cap = pellin_core::dictionary::MAX_DICTIONARY_BYTES as usize;
+    let mut store = DictionaryStore::new();
+    store.add_entry(active_entry("e1", &["veeqo"], "Veeqo"));
+    let base_json = serde_json::to_vec(&store).unwrap();
+    assert!(base_json.len() < cap);
+
+    // Exact MAX_DICTIONARY_BYTES: trailing JSON whitespace padding must succeed.
+    let mut exact = base_json.clone();
+    exact.resize(cap, b' ');
+    let exact_path = dir.join("exact_max.json");
+    std::fs::write(&exact_path, &exact).unwrap();
+    let loaded = DictionaryStore::load_json(&exact_path)
+        .expect("dictionary file of exact MAX_DICTIONARY_BYTES must load");
+    assert_eq!(loaded, store);
+
+    // MAX_DICTIONARY_BYTES + 1: must be rejected with InvalidData.
+    let mut over_by_one = exact;
+    over_by_one.push(b' ');
+    let over_path = dir.join("over_by_one.json");
+    std::fs::write(&over_path, &over_by_one).unwrap();
+    let err = DictionaryStore::load_json(&over_path)
+        .expect_err("dictionary file at MAX_DICTIONARY_BYTES + 1 must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
