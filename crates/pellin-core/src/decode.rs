@@ -302,7 +302,9 @@ impl Recognizer {
                     decoder: Some(decoder.to_string_lossy().into_owned()),
                     language: Some("en".into()),
                     use_punct: true,
-                    use_itn: true,
+                    // ADR-004: keep prose numbers as words; Pellin applies attached-number
+                    // formatting deterministically in its own formatter layer.
+                    use_itn: false,
                 };
             }
         }
@@ -500,11 +502,11 @@ pub fn read_wav_i16(path: &Path) -> Result<Vec<i16>, DecodeError> {
 /// Cohere Transcribe 2 Nano's ~35 s FastConformer window) never truncate long takes.
 #[must_use]
 pub fn split_quiet_chunks(samples: &[f32], sample_rate: u32, max_seconds: u32) -> Vec<&[f32]> {
-    let max_n = (max_seconds.max(1) as usize) * (sample_rate.max(1) as usize);
+    let max_n = (max_seconds.max(1) as usize).saturating_mul(sample_rate.max(1) as usize);
     if samples.len() <= max_n {
         return vec![samples];
     }
-    let search_lo_offset = (max_n * 3) / 4;
+    let search_lo_offset = (max_n / 4).saturating_mul(3);
     let win = ((sample_rate as usize) / 20).max(1); // 50 ms window
     let mut chunks = Vec::new();
     let mut start = 0usize;
@@ -513,22 +515,24 @@ pub fn split_quiet_chunks(samples: &[f32], sample_rate: u32, max_seconds: u32) -
             chunks.push(&samples[start..]);
             break;
         }
-        let lo = start + search_lo_offset;
-        let hi = start + max_n;
+        let lo = start.saturating_add(search_lo_offset);
+        let hi = start.saturating_add(max_n);
         let mut best_pos = hi;
         let mut best_energy = f32::INFINITY;
         let mut pos = lo;
-        while pos + win <= hi {
+        while pos.saturating_add(win) <= hi {
             let energy: f32 =
                 samples[pos..pos + win].iter().map(|s| s * s).sum::<f32>() / (win as f32);
-            if energy < best_energy {
+            if energy.is_finite() && energy < best_energy {
                 best_energy = energy;
                 best_pos = pos + win / 2;
             }
             pos += win;
         }
-        chunks.push(&samples[start..best_pos]);
-        start = best_pos;
+        // Guarantee strictly positive forward progress even when max_n == 1.
+        let cut = best_pos.max(start + 1).min(samples.len());
+        chunks.push(&samples[start..cut]);
+        start = cut;
     }
     chunks
 }
@@ -630,5 +634,20 @@ mod tests {
             "expected cut inside 28..29s silence, got {cut_s:.2}s"
         );
         assert_eq!(chunks[0].len() + chunks[1].len(), samples.len());
+    }
+
+    #[test]
+    fn split_quiet_chunks_handles_degenerate_and_nan_inputs_without_looping() {
+        // Empty slice
+        assert_eq!(split_quiet_chunks(&[], 16_000, 32), vec![&[][..]]);
+        // Degenerate max_n == 1 (sample_rate=0, max_seconds=0) must terminate and cover all samples.
+        let tiny = [0.1f32, 0.2, 0.3];
+        let chunks = split_quiet_chunks(&tiny, 0, 0);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), 3);
+        // Non-finite samples must not stall or panic.
+        let nans = [f32::NAN; 10];
+        let nan_chunks = split_quiet_chunks(&nans, 2, 2);
+        assert_eq!(nan_chunks.iter().map(|c| c.len()).sum::<usize>(), 10);
     }
 }

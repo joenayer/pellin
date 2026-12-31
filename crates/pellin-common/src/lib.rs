@@ -66,8 +66,6 @@ pub struct Config {
     pub models_dir: String,
     /// Offline ASR engine: `"parakeet-v2"` (default), `"parakeet-v3"`, or `"cohere-2-nano"`.
     pub engine: String,
-    /// Transcript mode for engines that support verbatim vs clean output (ADR-004 default: `"verbatim"`).
-    pub cohere_transcript_mode: String,
     /// Decoder threads; `None` until measured on-device at first run.
     pub threads: Option<u32>,
     /// "paste" | "type" | "clipboard".
@@ -125,7 +123,6 @@ impl Default for Config {
         Config {
             models_dir: "models".to_string(),
             engine: "parakeet-v2".to_string(),
-            cohere_transcript_mode: "verbatim".to_string(),
             threads: None,
             delivery: "paste".to_string(),
             hotkey: "Alt+S".to_string(),
