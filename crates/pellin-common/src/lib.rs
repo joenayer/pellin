@@ -64,6 +64,8 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 pub struct Config {
     /// Model pack root, relative to the app folder or absolute.
     pub models_dir: String,
+    /// Offline ASR engine: `"parakeet-v2"` (default), `"parakeet-v3"`, or `"cohere-2-nano"`.
+    pub engine: String,
     /// Decoder threads; `None` until measured on-device at first run.
     pub threads: Option<u32>,
     /// "paste" | "type" | "clipboard".
@@ -120,6 +122,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             models_dir: "models".to_string(),
+            engine: "parakeet-v2".to_string(),
             threads: None,
             delivery: "paste".to_string(),
             hotkey: "Alt+S".to_string(),
@@ -701,5 +704,24 @@ mod tests {
         let none = vec![mk("a", "failed_guard")];
         assert!(last_delivered(&none).is_none());
         assert!(last_delivered(&[]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod engine_config_tests {
+    use super::Config;
+
+    #[test]
+    fn config_defaults_and_legacy_json_keep_parakeet_v2() {
+        let def = Config::default();
+        assert_eq!(def.engine, "parakeet-v2");
+
+        let legacy: Config = serde_json::from_str(r#"{"models_dir":"models","hotkey":"Alt+S"}"#)
+            .expect("legacy config json");
+        assert_eq!(legacy.engine, "parakeet-v2");
+
+        let cohere: Config =
+            serde_json::from_str(r#"{"engine":"cohere-2-nano"}"#).expect("cohere config json");
+        assert_eq!(cohere.engine, "cohere-2-nano");
     }
 }
