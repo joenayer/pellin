@@ -22,6 +22,9 @@
 //!   entries (`Active` and `Staged`) as compact JSON.
 //! - `pellin --export-words [--dictionary <PATH>]`: Exports active `My words`
 //!   rules in `corrections.txt` format.
+//! - `pellin --import-words <PATH> [--dictionary <PATH>] [--staged]`: Imports
+//!   `corrections.txt` rules into `My words` (default `Active`, or `Staged` with
+//!   `--staged`), validates compilation, saves atomically, and prints compact JSON.
 
 mod cli;
 

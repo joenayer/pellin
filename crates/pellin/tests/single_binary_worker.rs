@@ -1024,62 +1024,86 @@ fn cli_rejects_duplicate_path_flags_and_exports_words_corrections_txt() {
     assert!(!missing_dict.exists());
 
     // 3) Duplicate path flags are rejected across all CLI subcommands (including mixed --flag / --flag=).
-    let dup_cases: Vec<Vec<std::ffi::OsString>> = vec![
-        vec![
-            "--take-stats".into(),
-            "--takes-dir".into(),
-            takes_a.as_os_str().to_os_string(),
-            "--takes-dir".into(),
-            takes_b.as_os_str().to_os_string(),
-        ],
-        vec![
-            "--list-takes".into(),
-            format!("--takes-dir={}", takes_a.display()).into(),
-            "--takes-dir".into(),
-            takes_b.as_os_str().to_os_string(),
-        ],
-        vec![
-            "--delete-take".into(),
-            "take-1".into(),
-            "--takes-dir".into(),
-            takes_a.as_os_str().to_os_string(),
-            format!("--takes-dir={}", takes_b.display()).into(),
-        ],
-        vec![
-            "--prune-takes".into(),
-            "--takes-dir".into(),
-            takes_a.as_os_str().to_os_string(),
-            "--settings".into(),
-            settings_a.as_os_str().to_os_string(),
-            "--settings".into(),
-            settings_b.as_os_str().to_os_string(),
-        ],
-        vec![
-            "--show-settings".into(),
-            "--settings".into(),
-            settings_a.as_os_str().to_os_string(),
-            format!("--settings={}", settings_b.display()).into(),
-        ],
-        vec![
-            "--list-words".into(),
-            "--dictionary".into(),
-            dict_path.as_os_str().to_os_string(),
-            "--dictionary".into(),
-            dict_path.as_os_str().to_os_string(),
-        ],
-        vec![
-            "--export-words".into(),
-            "--dictionary".into(),
-            dict_path.as_os_str().to_os_string(),
-            format!("--dictionary={}", dict_path.display()).into(),
-        ],
-        vec![
-            "--export-words".into(),
-            "--dictionary".into(),
-            missing_dict.as_os_str().to_os_string(),
-        ],
+    let dup_cases: Vec<(Vec<std::ffi::OsString>, &str)> = vec![
+        (
+            vec![
+                "--take-stats".into(),
+                "--takes-dir".into(),
+                takes_a.as_os_str().to_os_string(),
+                "--takes-dir".into(),
+                takes_b.as_os_str().to_os_string(),
+            ],
+            "duplicate `--takes-dir` flag",
+        ),
+        (
+            vec![
+                "--list-takes".into(),
+                format!("--takes-dir={}", takes_a.display()).into(),
+                "--takes-dir".into(),
+                takes_b.as_os_str().to_os_string(),
+            ],
+            "duplicate `--takes-dir` flag",
+        ),
+        (
+            vec![
+                "--delete-take".into(),
+                "take-1".into(),
+                "--takes-dir".into(),
+                takes_a.as_os_str().to_os_string(),
+                format!("--takes-dir={}", takes_b.display()).into(),
+            ],
+            "duplicate `--takes-dir` flag",
+        ),
+        (
+            vec![
+                "--prune-takes".into(),
+                "--takes-dir".into(),
+                takes_a.as_os_str().to_os_string(),
+                "--settings".into(),
+                settings_a.as_os_str().to_os_string(),
+                "--settings".into(),
+                settings_b.as_os_str().to_os_string(),
+            ],
+            "duplicate `--settings` flag",
+        ),
+        (
+            vec![
+                "--show-settings".into(),
+                "--settings".into(),
+                settings_a.as_os_str().to_os_string(),
+                format!("--settings={}", settings_b.display()).into(),
+            ],
+            "duplicate `--settings` flag",
+        ),
+        (
+            vec![
+                "--list-words".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "duplicate `--dictionary` flag",
+        ),
+        (
+            vec![
+                "--export-words".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+                format!("--dictionary={}", dict_path.display()).into(),
+            ],
+            "duplicate `--dictionary` flag",
+        ),
+        (
+            vec![
+                "--export-words".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "pellin --export-words failed:",
+        ),
     ];
-    for args in dup_cases {
+    for (args, expected_err) in dup_cases {
         let out = std::process::Command::new(pellin_bin())
             .args(&args)
             .output()
@@ -1088,6 +1112,213 @@ fn cli_rejects_duplicate_path_flags_and_exports_words_corrections_txt() {
             !out.status.success(),
             "expected failure for args={args:?}, got stdout={}",
             String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected_err),
+            "expected stderr containing `{expected_err}` for args={args:?}, got stderr={stderr}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_import_words_imports_active_and_staged_and_enforces_guards() {
+    let dir = unique_temp_dir("cli_import_words");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict_path = dir.join("dictionary.json");
+    let corrections_active = dir.join("active.txt");
+    let corrections_staged = dir.join("staged.txt");
+    std::fs::write(
+        &corrections_active,
+        "# Header comment\nVeeqo\nc sharp -> C#\n",
+    )
+    .unwrap();
+    std::fs::write(&corrections_staged, "kling -> Kling\n").unwrap();
+
+    // 1) Import Active rules into a new dictionary.json and verify roundtrip with --export-words.
+    let out_active = std::process::Command::new(pellin_bin())
+        .args(["--import-words"])
+        .arg(&corrections_active)
+        .args(["--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --import-words active");
+    assert!(
+        out_active.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_active.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_active.stdout).trim(),
+        r#"{"imported":2,"total_entries":2,"status":"active"}"#
+    );
+
+    // 2) Re-importing the same file is idempotent (0 newly imported).
+    let out_repeat = std::process::Command::new(pellin_bin())
+        .args(["--import-words"])
+        .arg(&corrections_active)
+        .arg(format!("--dictionary={}", dict_path.display()))
+        .output()
+        .expect("run --import-words repeat");
+    assert!(
+        out_repeat.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_repeat.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_repeat.stdout).trim(),
+        r#"{"imported":0,"total_entries":2,"status":"active"}"#
+    );
+
+    // 3) Import Staged rules with --staged; they appear in --list-words but NOT --export-words.
+    let out_staged = std::process::Command::new(pellin_bin())
+        .args(["--import-words"])
+        .arg(&corrections_staged)
+        .args(["--staged", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --import-words --staged");
+    assert!(
+        out_staged.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_staged.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_staged.stdout).trim(),
+        r#"{"imported":1,"total_entries":3,"status":"staged"}"#
+    );
+
+    let out_export = std::process::Command::new(pellin_bin())
+        .args(["--export-words", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --export-words after import");
+    assert!(out_export.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_export.stdout),
+        "Veeqo\nc sharp -> C#\n"
+    );
+
+    let out_list = std::process::Command::new(pellin_bin())
+        .args(["--list-words", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --list-words after import");
+    assert!(out_list.status.success());
+    let list_stdout = String::from_utf8_lossy(&out_list.stdout);
+    assert!(list_stdout.contains(r#""written":"Kling""#));
+    assert!(list_stdout.contains(r#""status":"staged""#));
+
+    // 4) Error guards: missing input, directory input, oversized input, duplicate flags, unknown flag, Unix symlinks.
+    let missing_txt = dir.join("missing.txt");
+    let oversized_txt = dir.join("oversized.txt");
+    std::fs::write(
+        &oversized_txt,
+        vec![b'a'; pellin_core::dictionary::MAX_DICTIONARY_BYTES as usize + 1],
+    )
+    .unwrap();
+    let mut failing_cases: Vec<(Vec<std::ffi::OsString>, &str)> = vec![
+        (
+            vec!["--import-words".into()],
+            "missing input file path for `--import-words`",
+        ),
+        (
+            vec![
+                "--import-words".into(),
+                missing_txt.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "pellin --import-words failed:",
+        ),
+        (
+            vec![
+                "--import-words".into(),
+                dir.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "not a regular file",
+        ),
+        (
+            vec![
+                "--import-words".into(),
+                oversized_txt.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "exceeds maximum size",
+        ),
+        (
+            vec![
+                "--import-words".into(),
+                corrections_active.as_os_str().to_os_string(),
+                "--staged".into(),
+                "--staged".into(),
+            ],
+            "duplicate `--staged` flag",
+        ),
+        (
+            vec![
+                "--import-words".into(),
+                corrections_active.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "duplicate `--dictionary` flag",
+        ),
+        (
+            vec![
+                "--import-words".into(),
+                corrections_active.as_os_str().to_os_string(),
+                "--unknown".into(),
+            ],
+            "unknown argument `--unknown`",
+        ),
+    ];
+    #[cfg(unix)]
+    {
+        let txt_link = dir.join("txt-link.txt");
+        std::os::unix::fs::symlink(&corrections_active, &txt_link).expect("txt symlink");
+        let dict_link = dir.join("dict-link.json");
+        std::os::unix::fs::symlink(&dict_path, &dict_link).expect("dict symlink");
+        failing_cases.push((
+            vec![
+                "--import-words".into(),
+                txt_link.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "must not be a symlink",
+        ));
+        failing_cases.push((
+            vec![
+                "--import-words".into(),
+                corrections_active.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                dict_link.as_os_str().to_os_string(),
+            ],
+            "must not be a symlink",
+        ));
+    }
+    for (args, expected_err) in failing_cases {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("run failing --import-words case");
+        assert!(
+            !out.status.success(),
+            "expected failure for args={args:?}, got stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected_err),
+            "expected stderr containing `{expected_err}` for args={args:?}, got stderr={stderr}"
         );
     }
 
