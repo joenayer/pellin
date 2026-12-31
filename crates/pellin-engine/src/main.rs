@@ -36,6 +36,15 @@ use pellin_common::{
 use pellin_core::decode::{read_wav_i16, Engine, Recognizer};
 use pellin_core::{chunk, guard, prep};
 
+fn selected_engine(cfg: &Config) -> Engine {
+    if let Ok(raw) = std::env::var("PELLIN_ENGINE") {
+        if !raw.trim().is_empty() {
+            return Engine::from_config_str(&raw);
+        }
+    }
+    Engine::from_config_str(&cfg.engine)
+}
+
 fn exe_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -1702,23 +1711,20 @@ mod engine_app {
         // and an empty personal dictionary the engine runs beam
         // search on the pack alone, the configuration Job 3's
         // pack-alone corpus gate validated.
+        let engine = selected_engine(&cfg);
         let content = compose_hotwords(&corrections, &pack, &scores);
-        let biased = !content.trim().is_empty();
+        let biased = engine.supports_hotwords() && !content.trim().is_empty();
         let hotwords_path = dir.join("hotwords.txt");
         let rec = if biased {
             let _ = std::fs::write(&hotwords_path, &content);
             Recognizer::load_with_bias(
                 &cfg.models_root(&dir),
-                Engine::ParakeetV2,
+                engine,
                 cfg.threads.unwrap_or(4),
                 &hotwords_path,
             )
         } else {
-            Recognizer::load(
-                &cfg.models_root(&dir),
-                Engine::ParakeetV2,
-                cfg.threads.unwrap_or(4),
-            )
+            Recognizer::load(&cfg.models_root(&dir), engine, cfg.threads.unwrap_or(4))
         };
         match rec {
             Ok(r) => {
@@ -1756,7 +1762,8 @@ mod engine_app {
             let cfg = a.cfg.read().unwrap().clone();
             let mut best: Option<(u32, f64)> = None;
             for t in [2u32, 4, 6, 8] {
-                let rec = Recognizer::load(&cfg.models_root(&dir), Engine::ParakeetV2, t).ok()?;
+                let rec =
+                    Recognizer::load(&cfg.models_root(&dir), selected_engine(&cfg), t).ok()?;
                 let t0 = Instant::now();
                 let _ = rec.decode_i16(&prepped);
                 let dt = t0.elapsed().as_secs_f64();
@@ -2504,7 +2511,7 @@ fn load_recognizer_plain(cfg: &Config) -> Result<Recognizer, String> {
         .and_then(|v| v.parse().ok())
         .or(cfg.threads)
         .unwrap_or(4);
-    Recognizer::load(&cfg.models_root(&exe_dir()), Engine::ParakeetV2, threads)
+    Recognizer::load(&cfg.models_root(&exe_dir()), selected_engine(cfg), threads)
         .map_err(|e| format!("{e:?}"))
 }
 

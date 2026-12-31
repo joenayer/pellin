@@ -288,6 +288,31 @@ impl MyWordsModel {
     }
 }
 
+/// Selectable desktop ASR engine exposed by the Settings sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AsrEngineChoice {
+    #[default]
+    ParakeetV2,
+    CohereTranscribe2Nano,
+}
+
+impl AsrEngineChoice {
+    pub fn config_id(self) -> &'static str {
+        match self {
+            AsrEngineChoice::ParakeetV2 => "parakeet-v2",
+            AsrEngineChoice::CohereTranscribe2Nano => "cohere-2-nano",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            AsrEngineChoice::ParakeetV2 => "Parakeet TDT v2 (Default)",
+            AsrEngineChoice::CohereTranscribe2Nano => "Cohere Transcribe 2 Nano (High Accuracy)",
+        }
+    }
+}
+
 /// View-model for the `Settings` sheet (ADR-004 invariants).
 ///
 /// Non-negotiable product invariants (`verbatim_first`, `attached_numbers_only`) are
@@ -297,6 +322,9 @@ impl MyWordsModel {
 pub struct SettingsModel {
     pub shortcut_key: String,
     pub hands_free_chord: String,
+    /// Selectable desktop ASR engine; defaults to Parakeet TDT v2.
+    #[serde(default)]
+    pub engine: AsrEngineChoice,
     /// Opt-in only; defaults to `false`.
     #[serde(default)]
     pub cleanup_opt_in: bool,
@@ -317,6 +345,7 @@ impl Default for SettingsModel {
         Self {
             shortcut_key: "Ctrl+Windows".to_string(),
             hands_free_chord: "Ctrl+Windows+Space".to_string(),
+            engine: AsrEngineChoice::ParakeetV2,
             cleanup_opt_in: false,
             verbatim_first: true,
             attached_numbers_only: true,
@@ -341,6 +370,10 @@ impl SettingsModel {
     /// Standing invariant (ADR-004): attached numbers only; plain prose numbers stay words.
     pub fn attached_numbers_only(&self) -> bool {
         self.attached_numbers_only
+    }
+
+    pub fn set_engine(&mut self, engine: AsrEngineChoice) {
+        self.engine = engine;
     }
 
     pub fn set_cleanup_opt_in(&mut self, enabled: bool) {

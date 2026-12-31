@@ -363,3 +363,27 @@ fn app_view_model_syncs_capsule_sheet_switches_and_sheet_close() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_engine_selection_defaults_to_parakeet_and_switches_to_cohere() {
+    use pellin_ui::sheets::{AsrEngineChoice, SettingsModel};
+
+    let mut settings = SettingsModel::default();
+    assert_eq!(settings.engine, AsrEngineChoice::ParakeetV2);
+    assert_eq!(settings.engine.config_id(), "parakeet-v2");
+    assert!(settings.verbatim_first());
+
+    settings.set_engine(AsrEngineChoice::CohereTranscribe2Nano);
+    assert_eq!(settings.engine, AsrEngineChoice::CohereTranscribe2Nano);
+    assert_eq!(settings.engine.config_id(), "cohere-2-nano");
+    assert!(settings.verbatim_first());
+
+    assert_eq!(
+        AsrEngineChoice::ParakeetV2.display_name(),
+        "Parakeet TDT v2 (Default)"
+    );
+    assert_eq!(
+        AsrEngineChoice::CohereTranscribe2Nano.display_name(),
+        "Cohere Transcribe 2 Nano (High Accuracy)"
+    );
+}

@@ -19,7 +19,10 @@
 //! recognizer's text is returned exactly as produced: no cleanup, no
 //! formatting, nothing re-written on the way out.
 
-use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig};
+use sherpa_onnx::{
+    OfflineCohereTranscribeModelConfig, OfflineRecognizer, OfflineRecognizerConfig,
+    OfflineTransducerModelConfig,
+};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -30,31 +33,100 @@ pub const SAMPLE_RATE: u32 = 16_000;
 /// Thread count Joel's production setting uses (`num_threads=8`).
 pub const DEFAULT_NUM_THREADS: u32 = 8;
 
-/// Which Parakeet model pack a recognizer loads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which offline ASR model pack a recognizer loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Engine {
     /// Parakeet TDT v2 — the field primary since the Nov 4 engine flip.
+    #[default]
     ParakeetV2,
     /// Parakeet TDT v3 — rescue rung; near-tie outputs differ by build.
     ParakeetV3,
+    /// Cohere Transcribe 2 Nano (450M INT8, Apache 2.0) — high-accuracy
+    /// desktop option with native punctuation and zero Parakeet hum loops.
+    /// Requires a `sherpa-onnx` native runtime with v2 GQA support (`#4418` / `6c0b71b`).
+    CohereTranscribe2Nano,
 }
 
 impl Engine {
+    /// Parse a config or environment engine identifier into an [`Engine`].
+    ///
+    /// Unknown or empty values fall back safely to [`Engine::ParakeetV2`].
+    #[must_use]
+    pub fn from_config_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cohere-2-nano"
+            | "cohere-transcribe-2.0-nano"
+            | "cohere-transcribe-2.0-nano-int8"
+            | "cohere_transcribe_2_nano"
+            | "cohere" => Engine::CohereTranscribe2Nano,
+            "parakeet-v3" | "parakeet_v3" | "v3" => Engine::ParakeetV3,
+            _ => Engine::ParakeetV2,
+        }
+    }
+
+    /// Canonical config identifier persisted in `pellin-app.json`.
+    #[must_use]
+    pub fn config_id(self) -> &'static str {
+        match self {
+            Engine::ParakeetV2 => "parakeet-v2",
+            Engine::ParakeetV3 => "parakeet-v3",
+            Engine::CohereTranscribe2Nano => "cohere-2-nano",
+        }
+    }
+
     /// Directory name of the model pack under the models root.
     #[must_use]
     pub fn model_dir_name(self) -> &'static str {
         match self {
             Engine::ParakeetV2 => "parakeet-v2-int8",
             Engine::ParakeetV3 => "parakeet-v3-int8",
+            Engine::CohereTranscribe2Nano => "cohere-transcribe-2.0-nano-int8",
         }
     }
 
-    /// Short label used in harness output rows (`v2` / `v3`).
+    /// Short label used in harness output rows and logs.
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
             Engine::ParakeetV2 => "v2",
             Engine::ParakeetV3 => "v3",
+            Engine::CohereTranscribe2Nano => "cohere-2-nano",
+        }
+    }
+
+    /// Required model filenames inside [`Engine::model_dir_name`].
+    #[must_use]
+    pub fn required_model_files(self) -> &'static [&'static str] {
+        match self {
+            Engine::ParakeetV2 | Engine::ParakeetV3 => &[
+                "encoder.int8.onnx",
+                "decoder.int8.onnx",
+                "joiner.int8.onnx",
+                "tokens.txt",
+            ],
+            Engine::CohereTranscribe2Nano => &[
+                "cohere-encoder.int8.onnx",
+                "cohere-decoder.int8.onnx",
+                "tokens.txt",
+            ],
+        }
+    }
+
+    /// True when the engine supports `modified_beam_search` hotword biasing.
+    #[must_use]
+    pub fn supports_hotwords(self) -> bool {
+        matches!(self, Engine::ParakeetV2 | Engine::ParakeetV3)
+    }
+
+    /// Maximum single-pass audio chunk duration in seconds, if bounded by the encoder.
+    ///
+    /// Cohere Transcribe 2 Nano's FastConformer encoder caps single-call input around 35 s,
+    /// so longer takes are split at quietest 50 ms boundaries inside 24–32 s windows.
+    #[must_use]
+    pub fn max_chunk_seconds(self) -> Option<u32> {
+        match self {
+            Engine::ParakeetV2 | Engine::ParakeetV3 => None,
+            Engine::CohereTranscribe2Nano => Some(32),
         }
     }
 }
@@ -192,26 +264,50 @@ impl Recognizer {
         hotwords: Option<&Path>,
     ) -> Result<Self, DecodeError> {
         let root = models_root.join(engine.model_dir_name());
-        let encoder = root.join("encoder.int8.onnx");
-        let decoder = root.join("decoder.int8.onnx");
-        let joiner = root.join("joiner.int8.onnx");
-        let tokens = root.join("tokens.txt");
-        for path in [&encoder, &decoder, &joiner, &tokens] {
+        for filename in engine.required_model_files() {
+            let path = root.join(filename);
             if !path.exists() {
-                return Err(DecodeError::MissingModelFile { path: path.clone() });
+                return Err(DecodeError::MissingModelFile { path });
             }
         }
         let mut config = OfflineRecognizerConfig::default();
-        config.model_config.transducer = OfflineTransducerModelConfig {
-            encoder: Some(encoder.to_string_lossy().into_owned()),
-            decoder: Some(decoder.to_string_lossy().into_owned()),
-            joiner: Some(joiner.to_string_lossy().into_owned()),
-        };
+        let tokens = root.join("tokens.txt");
         config.model_config.tokens = Some(tokens.to_string_lossy().into_owned());
         config.model_config.num_threads = num_threads as i32;
         config.model_config.provider = Some("cpu".into());
-        config.model_config.model_type = Some("nemo_transducer".into());
-        match hotwords {
+
+        let effective_hotwords = if engine.supports_hotwords() {
+            hotwords
+        } else {
+            None
+        };
+
+        match engine {
+            Engine::ParakeetV2 | Engine::ParakeetV3 => {
+                let encoder = root.join("encoder.int8.onnx");
+                let decoder = root.join("decoder.int8.onnx");
+                let joiner = root.join("joiner.int8.onnx");
+                config.model_config.transducer = OfflineTransducerModelConfig {
+                    encoder: Some(encoder.to_string_lossy().into_owned()),
+                    decoder: Some(decoder.to_string_lossy().into_owned()),
+                    joiner: Some(joiner.to_string_lossy().into_owned()),
+                };
+                config.model_config.model_type = Some("nemo_transducer".into());
+            }
+            Engine::CohereTranscribe2Nano => {
+                let encoder = root.join("cohere-encoder.int8.onnx");
+                let decoder = root.join("cohere-decoder.int8.onnx");
+                config.model_config.cohere_transcribe = OfflineCohereTranscribeModelConfig {
+                    encoder: Some(encoder.to_string_lossy().into_owned()),
+                    decoder: Some(decoder.to_string_lossy().into_owned()),
+                    language: Some("en".into()),
+                    use_punct: true,
+                    use_itn: true,
+                };
+            }
+        }
+
+        match effective_hotwords {
             Some(path) => {
                 config.decoding_method = Some("modified_beam_search".into());
                 config.max_active_paths = 4;
@@ -231,7 +327,7 @@ impl Recognizer {
             engine,
             load_elapsed,
             warmup_elapsed: Duration::ZERO,
-            biased: hotwords.is_some(),
+            biased: effective_hotwords.is_some(),
         };
         // Production warmup mirror: engine load() decodes 1 s of silence.
         let warmup = rec.decode(&vec![0.0f32; SAMPLE_RATE as usize]);
@@ -275,6 +371,27 @@ impl Recognizer {
     /// cleaned up or formatted (constraint #0/#0b).
     #[must_use]
     pub fn decode(&self, samples: &[f32]) -> DecodeOutput {
+        if let Some(max_s) = self.engine.max_chunk_seconds() {
+            let max_samples = (max_s as usize) * (SAMPLE_RATE as usize);
+            if samples.len() > max_samples {
+                let t0 = Instant::now();
+                let mut parts: Vec<String> = Vec::new();
+                for chunk in split_quiet_chunks(samples, SAMPLE_RATE, max_s) {
+                    let out = self.decode_single_pass(chunk);
+                    if !out.text.is_empty() {
+                        parts.push(out.text);
+                    }
+                }
+                return DecodeOutput {
+                    text: parts.join(" "),
+                    elapsed: t0.elapsed(),
+                };
+            }
+        }
+        self.decode_single_pass(samples)
+    }
+
+    fn decode_single_pass(&self, samples: &[f32]) -> DecodeOutput {
         let t0 = Instant::now();
         let stream = self.inner.create_stream();
         stream.accept_waveform(SAMPLE_RATE as i32, samples);
@@ -376,4 +493,142 @@ pub fn read_wav_i16(path: &Path) -> Result<Vec<i16>, DecodeError> {
         i += 8 + size + (size % 2);
     }
     Err(bad("no data chunk"))
+}
+
+/// Split audio exceeding `max_seconds` at the quietest 50 ms window inside
+/// `[0.75 * max_seconds, max_seconds]` so encoder-bounded models (such as
+/// Cohere Transcribe 2 Nano's ~35 s FastConformer window) never truncate long takes.
+#[must_use]
+pub fn split_quiet_chunks(samples: &[f32], sample_rate: u32, max_seconds: u32) -> Vec<&[f32]> {
+    let max_n = (max_seconds.max(1) as usize) * (sample_rate.max(1) as usize);
+    if samples.len() <= max_n {
+        return vec![samples];
+    }
+    let search_lo_offset = (max_n * 3) / 4;
+    let win = ((sample_rate as usize) / 20).max(1); // 50 ms window
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    while start < samples.len() {
+        if samples.len() - start <= max_n {
+            chunks.push(&samples[start..]);
+            break;
+        }
+        let lo = start + search_lo_offset;
+        let hi = start + max_n;
+        let mut best_pos = hi;
+        let mut best_energy = f32::INFINITY;
+        let mut pos = lo;
+        while pos + win <= hi {
+            let energy: f32 =
+                samples[pos..pos + win].iter().map(|s| s * s).sum::<f32>() / (win as f32);
+            if energy < best_energy {
+                best_energy = energy;
+                best_pos = pos + win / 2;
+            }
+            pos += win;
+        }
+        chunks.push(&samples[start..best_pos]);
+        start = best_pos;
+    }
+    chunks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_config_parsing_and_metadata() {
+        assert_eq!(Engine::from_config_str(""), Engine::ParakeetV2);
+        assert_eq!(Engine::from_config_str("parakeet-v2"), Engine::ParakeetV2);
+        assert_eq!(Engine::from_config_str("v3"), Engine::ParakeetV3);
+        assert_eq!(Engine::from_config_str("parakeet-v3"), Engine::ParakeetV3);
+        assert_eq!(
+            Engine::from_config_str("cohere-2-nano"),
+            Engine::CohereTranscribe2Nano
+        );
+        assert_eq!(
+            Engine::from_config_str("  Cohere-Transcribe-2.0-Nano "),
+            Engine::CohereTranscribe2Nano
+        );
+        assert_eq!(Engine::from_config_str("unknown"), Engine::ParakeetV2);
+
+        let c = Engine::CohereTranscribe2Nano;
+        assert_eq!(c.config_id(), "cohere-2-nano");
+        assert_eq!(c.model_dir_name(), "cohere-transcribe-2.0-nano-int8");
+        assert_eq!(c.label(), "cohere-2-nano");
+        assert!(!c.supports_hotwords());
+        assert_eq!(c.max_chunk_seconds(), Some(32));
+        assert_eq!(
+            c.required_model_files(),
+            &[
+                "cohere-encoder.int8.onnx",
+                "cohere-decoder.int8.onnx",
+                "tokens.txt",
+            ]
+        );
+        assert!(Engine::ParakeetV2.supports_hotwords());
+        assert_eq!(Engine::ParakeetV2.max_chunk_seconds(), None);
+    }
+
+    #[test]
+    fn cohere_load_reports_missing_model_files_in_order() {
+        let dir =
+            std::env::temp_dir().join(format!("pellin_cohere_missing_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let model_dir = dir.join(Engine::CohereTranscribe2Nano.model_dir_name());
+        std::fs::create_dir_all(&model_dir).unwrap();
+
+        let err = Recognizer::load(&dir, Engine::CohereTranscribe2Nano, 4)
+            .err()
+            .expect("missing encoder must fail");
+        match err {
+            DecodeError::MissingModelFile { path } => {
+                assert!(path.ends_with("cohere-encoder.int8.onnx"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        std::fs::write(model_dir.join("cohere-encoder.int8.onnx"), b"").unwrap();
+        let err = Recognizer::load(&dir, Engine::CohereTranscribe2Nano, 4)
+            .err()
+            .expect("missing decoder must fail");
+        match err {
+            DecodeError::MissingModelFile { path } => {
+                assert!(path.ends_with("cohere-decoder.int8.onnx"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        std::fs::write(model_dir.join("cohere-decoder.int8.onnx"), b"").unwrap();
+        let err = Recognizer::load(&dir, Engine::CohereTranscribe2Nano, 4)
+            .err()
+            .expect("missing tokens must fail");
+        match err {
+            DecodeError::MissingModelFile { path } => {
+                assert!(path.ends_with("tokens.txt"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_quiet_chunks_cuts_at_silence_gap_inside_window() {
+        // 40 seconds of loud signal with a clean 1-second silence at 28.0..29.0 s.
+        let sr = SAMPLE_RATE as usize;
+        let mut samples = vec![0.5f32; 40 * sr];
+        for s in &mut samples[28 * sr..29 * sr] {
+            *s = 0.0;
+        }
+        let chunks = split_quiet_chunks(&samples, SAMPLE_RATE, 32);
+        assert_eq!(chunks.len(), 2);
+        let cut_s = chunks[0].len() as f32 / SAMPLE_RATE as f32;
+        assert!(
+            (28.0..=29.0).contains(&cut_s),
+            "expected cut inside 28..29s silence, got {cut_s:.2}s"
+        );
+        assert_eq!(chunks[0].len() + chunks[1].len(), samples.len());
+    }
 }
