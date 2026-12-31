@@ -523,5 +523,38 @@ fn take_bridge_postprocess_parity_fallback_strings_and_missing_wav_blank_branch(
         .expect("failed fallback row");
     assert_eq!(fail_row["text"], "Take failed");
 
+    // 6) Package-based ADR-004 classification blocks cleanup for Android AI apps
+    // (Claude, Gemini) and allows cleanup for standard apps (WhatsApp).
+    bridge
+        .commit_pcm16_mono_audio("take_pkg_claude", SAMPLE_RATE, &samples)
+        .expect("commit claude pkg take");
+    let pkg_claude = bridge
+        .complete_take_for_android_package(
+            "take_pkg_claude",
+            "um ship ship pell in",
+            &dict,
+            &settings,
+            "com.anthropic.claude",
+        )
+        .expect("complete claude pkg take");
+    assert_eq!(
+        pkg_claude.delivered_text.as_deref(),
+        Some("um ship ship Pellin")
+    );
+
+    bridge
+        .commit_pcm16_mono_audio("take_pkg_whatsapp", SAMPLE_RATE, &samples)
+        .expect("commit whatsapp pkg take");
+    let pkg_whatsapp = bridge
+        .complete_take_for_android_package(
+            "take_pkg_whatsapp",
+            "um ship ship pell in",
+            &dict,
+            &settings,
+            "com.whatsapp",
+        )
+        .expect("complete whatsapp pkg take");
+    assert_eq!(pkg_whatsapp.delivered_text.as_deref(), Some("Ship Pellin."));
+
     let _ = fs::remove_dir_all(&dir);
 }

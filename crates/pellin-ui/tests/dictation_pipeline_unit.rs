@@ -760,6 +760,86 @@ fn pipeline_runs_cleanup_opt_in_for_non_ai_app_and_blocks_in_ai_app() {
             error: "asr returned blank transcript and WAV audio is missing".to_string(),
         }
     );
+    // Missing-WAV failure must render NonRecoverableFailure with generic label and Dismiss (never TryAgain).
+    let missing_spec = pipeline.app().capsule().render_spec();
+    assert_eq!(missing_spec.primary_label, "Couldn't complete");
+    assert_eq!(
+        missing_spec.secondary_action,
+        Some(pellin_ui::capsule::CapsuleAction::Dismiss)
+    );
+
+    // retry_take_for_target_app classifies AI vs standard targets automatically on retry.
+    let mut decoder_retry_ai = RecordingDecoder::succeed("um ship ship pell in");
+    let mut paster_retry_ai = RecordingPaster::default();
+    let retry_ai_target =
+        pellin_core::target_app::TargetAppContext::desktop(Some("/Applications/Claude.app"), None);
+    let retry_ai_out = pipeline
+        .retry_take_for_target_app(
+            "take-fillers-1",
+            &retry_ai_target,
+            &mut decoder_retry_ai,
+            &mut paster_retry_ai,
+            &mut adapter,
+        )
+        .expect("retry take into AI app");
+    assert_eq!(
+        retry_ai_out,
+        DictationOutcome::Pasted {
+            take_id: "take-fillers-1".to_string(),
+            raw_text: "um ship ship pell in".to_string(),
+            delivered_text: "um ship ship Pellin".to_string(),
+            cleanup_eligible: false,
+        }
+    );
+
+    // TargetAppContext desktop classification blocks cleanup for browser AI tab and cleans Notepad.
+    let ai_target = pellin_core::target_app::TargetAppContext::desktop(
+        Some("chrome.exe"),
+        Some("Claude - Google Chrome"),
+    );
+    let mut decoder_target_ai = RecordingDecoder::succeed("um ship ship pell in");
+    let mut paster_target_ai = RecordingPaster::default();
+    let outcome_target_ai = pipeline
+        .process_captured_audio(
+            CapturedAudio::for_target_app("take-target-ai", &samples, 16_000, &ai_target),
+            &mut decoder_target_ai,
+            &mut paster_target_ai,
+            &mut adapter,
+        )
+        .expect("process desktop ai target");
+    assert_eq!(
+        outcome_target_ai,
+        DictationOutcome::Pasted {
+            take_id: "take-target-ai".to_string(),
+            raw_text: "um ship ship pell in".to_string(),
+            delivered_text: "um ship ship Pellin".to_string(),
+            cleanup_eligible: false,
+        }
+    );
+
+    let std_target = pellin_core::target_app::TargetAppContext::desktop(
+        Some(r"C:\Windows\System32\notepad.exe"),
+        Some("notes.txt - Notepad"),
+    );
+    let mut decoder_target_std = RecordingDecoder::succeed("um ship ship pell in");
+    let mut paster_target_std = RecordingPaster::default();
+    let outcome_target_std = pipeline
+        .process_captured_audio(
+            CapturedAudio::for_target_app("take-target-std", &samples, 16_000, &std_target),
+            &mut decoder_target_std,
+            &mut paster_target_std,
+            &mut adapter,
+        )
+        .expect("process desktop standard target");
+    assert_eq!(
+        outcome_target_std,
+        DictationOutcome::Pasted {
+            take_id: "take-target-std".to_string(),
+            raw_text: "um ship ship pell in".to_string(),
+            delivered_text: "Ship Pellin.".to_string(),
+            cleanup_eligible: true,
+        }
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

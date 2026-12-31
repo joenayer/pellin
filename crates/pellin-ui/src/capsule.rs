@@ -21,6 +21,7 @@ pub enum CapsulePhase {
     Working { step: u8 },
     Pasted { preview: String },
     RecoverableFailure { take_id: String, message: String },
+    NonRecoverableFailure { message: String },
 }
 
 /// Platform-agnostic render specification consumed by thin Win32 Direct2D / Linux GTK4 adapters.
@@ -100,6 +101,14 @@ impl CapsuleModel {
     ) {
         self.phase = CapsulePhase::RecoverableFailure {
             take_id: take_id.into(),
+            message: message.into(),
+        };
+    }
+
+    /// Transitions the capsule to a non-recoverable failure (no audio to replay),
+    /// offering only `Dismiss` instead of a dead `Try again` action.
+    pub fn mark_non_recoverable_failure(&mut self, message: impl Into<String>) {
+        self.phase = CapsulePhase::NonRecoverableFailure {
             message: message.into(),
         };
     }
@@ -195,6 +204,19 @@ impl CapsuleModel {
                 secondary_action: Some(CapsuleAction::TryAgain {
                     take_id: take_id.clone(),
                 }),
+                meter_bars: [0.0; 5],
+            },
+            CapsulePhase::NonRecoverableFailure { message } => CapsuleRenderSpec {
+                visible: true,
+                has_logo: CAPSULE_HAS_LOGO,
+                no_activate: true,
+                topmost: true,
+                width_dp: 224,
+                height_dp: 40,
+                corner_radius_dp: 20,
+                primary_label: "Couldn't complete".to_string(),
+                detail_label: Some(truncate_preview(message, 48)),
+                secondary_action: Some(CapsuleAction::Dismiss),
                 meter_bars: [0.0; 5],
             },
         }

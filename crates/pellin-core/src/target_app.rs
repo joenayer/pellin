@@ -1,0 +1,225 @@
+//! Deterministic target-application classifier for ADR-004 AI-app protection.
+//!
+//! Standing invariant (ADR-004): AI chat and coding assistants ALWAYS receive
+//! zero cleanup, even when the user opts into rule-based cleanup for other apps.
+//! Sharing this classifier in `pellin-core` guarantees Windows (`.exe` / window
+//! title), Linux (`app_id` / `WM_CLASS` / title), and Android (`packageName`)
+//! apply identical rules with zero regex or runtime-allocation overhead.
+
+/// Metadata describing the currently focused destination application.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TargetAppContext {
+    /// Executable name/path (Windows), `app_id`/`WM_CLASS` (Linux), or package name (Android).
+    pub app_id: Option<String>,
+    /// Active window or browser tab title, when available on desktop platforms.
+    pub window_title: Option<String>,
+}
+
+impl TargetAppContext {
+    /// Builds a desktop target context from an optional executable/app ID and window title.
+    #[must_use]
+    pub fn desktop(app_id: Option<&str>, window_title: Option<&str>) -> Self {
+        Self {
+            app_id: app_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            window_title: window_title
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        }
+    }
+
+    /// Builds an Android target context from `EditorInfo.packageName`.
+    #[must_use]
+    pub fn android_package(package_name: &str) -> Self {
+        let trimmed = package_name.trim();
+        Self {
+            app_id: (!trimmed.is_empty()).then(|| trimmed.to_string()),
+            window_title: None,
+        }
+    }
+}
+
+/// Classification of the destination application for ADR-004 cleanup gating.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetAppClass {
+    /// AI chat or coding assistant — cleanup is unconditionally blocked.
+    AiAssistant,
+    /// Standard desktop or mobile application — respects user `cleanup_opt_in`.
+    Standard,
+}
+
+const ANDROID_AI_PACKAGES: &[&str] = &[
+    "com.openai.chatgpt",
+    "com.anthropic.claude",
+    "com.google.android.apps.bard",
+    "ai.perplexity.app.android",
+    "com.deepseek.chat",
+    "com.poe.android",
+    "ai.x.grok",
+    "com.microsoft.copilot",
+    "ai.mistral.chat",
+    "com.character.ai",
+];
+
+const DESKTOP_AI_APP_IDS: &[&str] = &[
+    "chatgpt",
+    "claude",
+    "cursor",
+    "windsurf",
+    "perplexity",
+    "poe",
+    "grok",
+    "deepseek",
+    "copilot",
+    "lmstudio",
+    "lm-studio",
+    "jan",
+    "ollama",
+    "codex",
+    "zed-ai",
+    "t3code",
+    "t3-code",
+    "com.anthropic.claudefordesktop",
+    "com.openai.chat",
+    "com.todesktop.230313mzl4w4u92",
+    "ai.perplexity.comet",
+];
+
+/// Unmistakable AI assistant tokens matched on ASCII alphanumeric word boundaries
+/// inside desktop window or browser tab titles.
+const TITLE_AI_WORD_PHRASES: &[&str] = &[
+    "chatgpt",
+    "claude",
+    "google gemini",
+    "perplexity",
+    "deepseek",
+    "github copilot",
+    "microsoft copilot",
+    "grok",
+    "mistral",
+    "le chat",
+    "notebooklm",
+    "poe.com",
+    "windsurf",
+];
+
+/// Exact title-segment names for ambiguous short AI app names (`Gemini`, `Cursor`, `Poe`, `Copilot`).
+/// Matched only when an entire separator-delimited segment (` - `, ` | `, ` — `, ` – `, ` · `)
+/// equals the token, so `"Gemini - Google Chrome"` and `"main.rs - Cursor"` match while
+/// `"CSS cursor property - MDN"` and `"Poems by Edgar Allan Poe - Wikipedia"` do not.
+const TITLE_AI_EXACT_SEGMENTS: &[&str] = &["gemini", "cursor", "copilot", "poe"];
+
+/// Classifies the target application according to ADR-004.
+#[must_use]
+pub fn classify_target_app(ctx: &TargetAppContext) -> TargetAppClass {
+    if is_ai_app(ctx) {
+        TargetAppClass::AiAssistant
+    } else {
+        TargetAppClass::Standard
+    }
+}
+
+/// Returns `true` when `ctx` identifies an AI chat or coding assistant.
+#[must_use]
+pub fn is_ai_app(ctx: &TargetAppContext) -> bool {
+    if let Some(app_id) = ctx.app_id.as_deref() {
+        if matches_ai_app_id(app_id) {
+            return true;
+        }
+    }
+    if let Some(title) = ctx.window_title.as_deref() {
+        if matches_ai_window_title(title) {
+            return true;
+        }
+    }
+    false
+}
+
+fn matches_ai_app_id(raw_id: &str) -> bool {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if ANDROID_AI_PACKAGES.contains(&lowered.as_str()) {
+        return true;
+    }
+    let basename = lowered
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(lowered.as_str());
+    let stem = basename
+        .strip_suffix(".exe")
+        .or_else(|| basename.strip_suffix(".desktop"))
+        .or_else(|| basename.strip_suffix(".app"))
+        .unwrap_or(basename);
+    ANDROID_AI_PACKAGES.contains(&stem) || DESKTOP_AI_APP_IDS.contains(&stem)
+}
+
+fn matches_ai_window_title(raw_title: &str) -> bool {
+    let trimmed = raw_title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if TITLE_AI_WORD_PHRASES
+        .iter()
+        .any(|phrase| contains_ascii_word_phrase(&lowered, phrase))
+    {
+        return true;
+    }
+    matches_exact_title_segment(&lowered)
+}
+
+fn matches_exact_title_segment(lowered: &str) -> bool {
+    let mut rest = lowered;
+    loop {
+        let next_sep = [" - ", " | ", " — ", " – ", " · "]
+            .iter()
+            .filter_map(|sep| rest.find(sep).map(|idx| (idx, sep.len())))
+            .min_by_key(|&(idx, _)| idx);
+        match next_sep {
+            Some((idx, sep_len)) => {
+                let seg = rest[..idx].trim();
+                if TITLE_AI_EXACT_SEGMENTS.contains(&seg) {
+                    return true;
+                }
+                rest = &rest[idx + sep_len..];
+            }
+            None => {
+                return TITLE_AI_EXACT_SEGMENTS.contains(&rest.trim());
+            }
+        }
+    }
+}
+
+fn contains_ascii_word_phrase(haystack: &str, needle: &str) -> bool {
+    debug_assert!(
+        !needle.is_empty() && needle.is_ascii(),
+        "TITLE_AI_WORD_PHRASES entries must be non-empty ASCII"
+    );
+    let needle_len = needle.len();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
+        let end = idx + needle_len;
+        let before_ok = haystack[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        // `needle` is non-empty ASCII, so `haystack.as_bytes()[idx]` is a single ASCII byte
+        // and `idx + 1` is always a valid UTF-8 char boundary.
+        start = idx + 1;
+    }
+    false
+}

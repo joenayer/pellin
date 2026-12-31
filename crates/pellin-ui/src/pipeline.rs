@@ -13,6 +13,7 @@ use pellin_common::supervisor::Supervisor;
 use pellin_common::take_lifecycle::{has_valid_wav, TakeRecord, TakeStatus, TakeStore};
 use pellin_core::dictionary::LiveDictionary;
 use pellin_core::postprocess::{postprocess_transcript, PostprocessOptions};
+use pellin_core::target_app::TargetAppContext;
 use pellin_core::wav;
 
 use crate::app::AppViewModel;
@@ -81,6 +82,26 @@ pub struct CapturedAudio<'a> {
     pub samples_i16: &'a [i16],
     pub sample_rate_hz: u32,
     pub target_is_ai_app: bool,
+}
+
+impl<'a> CapturedAudio<'a> {
+    /// Builds a `CapturedAudio` payload while automatically classifying the focused
+    /// target application via `PostprocessOptions::for_target_app` (ADR-004).
+    #[must_use]
+    pub fn for_target_app(
+        take_id: &'a str,
+        samples_i16: &'a [i16],
+        sample_rate_hz: u32,
+        target: &TargetAppContext,
+    ) -> Self {
+        let opts = PostprocessOptions::for_target_app(false, target);
+        Self {
+            take_id,
+            samples_i16,
+            sample_rate_hz,
+            target_is_ai_app: opts.target_is_ai_app,
+        }
+    }
 }
 
 /// Result of a dictation capture, `Try again` retry, or `Paste again` action.
@@ -232,7 +253,7 @@ impl DictationPipeline {
             let failed = self.take_store.mark_failed(take_id, reason.clone())?;
             self.app
                 .capsule_mut()
-                .mark_recoverable_failure(take_id, reason.clone());
+                .mark_non_recoverable_failure(reason.clone());
             self.app.refresh_past_dictations(&self.take_store)?;
             self.app.sync_surface(adapter)?;
             return Ok(DictationOutcome::DecodeFailed {
@@ -243,6 +264,20 @@ impl DictationPipeline {
         }
 
         self.decode_and_paste(take_id, target_is_ai_app, decoder, paster, adapter)
+    }
+
+    /// Re-runs decode on an `Orphaned` or `Failed` take while automatically classifying
+    /// the focused destination application via `PostprocessOptions::for_target_app`.
+    pub fn retry_take_for_target_app(
+        &mut self,
+        take_id: &str,
+        target: &TargetAppContext,
+        decoder: &mut dyn DecodeExecutor,
+        paster: &mut dyn PasteSink,
+        adapter: &mut dyn NativeSurfaceAdapter,
+    ) -> io::Result<DictationOutcome> {
+        let opts = PostprocessOptions::for_target_app(self.app.settings().cleanup_opt_in, target);
+        self.retry_take(take_id, opts.target_is_ai_app, decoder, paster, adapter)
     }
 
     /// Pastes a previously decoded take again without invoking the ASR worker.
@@ -318,9 +353,15 @@ impl DictationPipeline {
                     let failed = self.take_store.mark_failed(take_id, reason.clone())?;
                     (failed, reason)
                 };
-                self.app
-                    .capsule_mut()
-                    .mark_recoverable_failure(take_id, "No speech detected — try again");
+                if updated.status == TakeStatus::Orphaned {
+                    self.app
+                        .capsule_mut()
+                        .mark_recoverable_failure(take_id, "No speech detected — try again");
+                } else {
+                    self.app
+                        .capsule_mut()
+                        .mark_non_recoverable_failure("Audio unavailable — dictate again");
+                }
                 self.app.refresh_past_dictations(&self.take_store)?;
                 self.app.sync_surface(adapter)?;
                 return Ok(DictationOutcome::DecodeFailed {
