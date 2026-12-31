@@ -54,9 +54,12 @@ files = sorted(glob.glob('android/app/src/**/*.xml', recursive=True))
 assert files, 'No Android XML files found under android/app/src/'
 for f in files:
     ET.parse(f)
-vocab = open('crates/pellin-ui/src/vocab.rs', encoding='utf-8').read()
-assert 'pub const CAPSULE_HAS_LOGO: bool = false;' in vocab, 'CAPSULE_HAS_LOGO must stay false'
-for m in re.finditer(r'pub const [A-Z0-9_]+:\s*&str\s*=\s*\"([^\"]+)\";', vocab):
+with open('crates/pellin-ui/src/vocab.rs', encoding='utf-8') as fh:
+    vocab = fh.read()
+assert re.search(r'pub\s+const\s+CAPSULE_HAS_LOGO\s*:\s*bool\s*=\s*false\s*;', vocab), 'CAPSULE_HAS_LOGO must stay false'
+matches = list(re.finditer(r'pub(?:\([^)]*\))?\s+const\s+[A-Z0-9_]+\s*:\s*&(?:\'static\s+)?str\s*=\s*\"([^\"]+)\"\s*;', vocab))
+assert len(matches) >= 1, 'Expected at least one string constant in crates/pellin-ui/src/vocab.rs'
+for m in matches:
     assert 'deliver' not in m.group(1).lower(), f'Forbidden Deliver label in vocab.rs: {m.group(0)}'
 "
 
