@@ -616,3 +616,85 @@ fn settings_load_or_default_rejects_directory_and_unix_symlink() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_load_existing_handles_missing_invalid_oversized_and_valid() {
+    let dir = unique_temp_dir("settings_load_existing");
+
+    // 1) Missing path returns NotFound (does not synthesize defaults).
+    let missing_path = dir.join("missing-settings.json");
+    let missing_err =
+        SettingsModel::load_existing(&missing_path).expect_err("missing settings must fail");
+    assert_eq!(missing_err.kind(), std::io::ErrorKind::NotFound);
+
+    // 2) Directory path returns InvalidInput.
+    let dir_err = SettingsModel::load_existing(&dir).expect_err("directory must be rejected");
+    assert_eq!(dir_err.kind(), std::io::ErrorKind::InvalidInput);
+
+    // 3) Oversized file (> MAX_SETTINGS_BYTES) returns InvalidData.
+    let oversized_path = dir.join("oversized-settings.json");
+    std::fs::write(
+        &oversized_path,
+        vec![b' '; pellin_ui::sheets::MAX_SETTINGS_BYTES + 1],
+    )
+    .expect("write oversized settings");
+    let oversized_err =
+        SettingsModel::load_existing(&oversized_path).expect_err("oversized settings must fail");
+    assert_eq!(oversized_err.kind(), std::io::ErrorKind::InvalidData);
+
+    // 4) Valid file loads and normalizes blank shortcuts + tampered ADR-004 invariants.
+    let valid_path = dir.join("valid-settings.json");
+    std::fs::write(
+        &valid_path,
+        r#"{"shortcut_key":"  ","hands_free_chord":"Ctrl+Alt+F","engine":"cohere-2-nano","cleanup_opt_in":true,"verbatim_first":false,"attached_numbers_only":false}"#,
+    )
+    .expect("write valid settings");
+    let loaded = SettingsModel::load_existing(&valid_path).expect("load existing settings");
+    assert_eq!(loaded.shortcut_key, "Ctrl+Windows");
+    assert_eq!(loaded.hands_free_chord, "Ctrl+Alt+F");
+    assert_eq!(
+        loaded.engine,
+        pellin_ui::sheets::AsrEngineChoice::CohereTranscribe2Nano
+    );
+    assert!(loaded.cleanup_opt_in);
+    assert!(loaded.verbatim_first());
+    assert!(loaded.attached_numbers_only());
+
+    // 5) Unix symlink returns InvalidInput.
+    #[cfg(unix)]
+    {
+        let link = dir.join("existing-link.json");
+        std::os::unix::fs::symlink(&valid_path, &link).expect("create symlink");
+        let link_err = SettingsModel::load_existing(&link).expect_err("symlink must be rejected");
+        assert_eq!(link_err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn my_words_load_or_new_rejects_directory_and_dangling_unix_symlink() {
+    let dir = unique_temp_dir("my_words_symlink_guard");
+    let live = Arc::new(
+        LiveDictionary::try_new(&pellin_core::dictionary::DictionaryStore::new())
+            .expect("empty live dictionary"),
+    );
+
+    let dir_err = MyWordsModel::load_or_new(&dir, Arc::clone(&live))
+        .err()
+        .expect("directory dictionary path must be rejected");
+    assert_eq!(dir_err.kind(), std::io::ErrorKind::InvalidInput);
+
+    #[cfg(unix)]
+    {
+        let dangling = dir.join("dangling-dict.json");
+        std::os::unix::fs::symlink(dir.join("does-not-exist.json"), &dangling)
+            .expect("create dangling symlink");
+        let link_err = MyWordsModel::load_or_new(&dangling, live)
+            .err()
+            .expect("dangling symlink dictionary path must be rejected");
+        assert_eq!(link_err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

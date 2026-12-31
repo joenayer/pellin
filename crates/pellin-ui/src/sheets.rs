@@ -154,15 +154,18 @@ pub struct MyWordsModel {
 
 impl MyWordsModel {
     /// Loads `store_path` if present (or initializes an empty store) and synchronizes `live`.
+    ///
+    /// Rejects symlinks (including dangling symlinks), directories, and files exceeding
+    /// [`pellin_core::dictionary::MAX_DICTIONARY_BYTES`].
     pub fn load_or_new(
         store_path: impl AsRef<Path>,
         live: Arc<LiveDictionary>,
     ) -> io::Result<Self> {
         let store_path = store_path.as_ref().to_path_buf();
-        let store = if store_path.exists() {
-            DictionaryStore::load_json(&store_path)?
-        } else {
-            DictionaryStore::new()
+        let store = match DictionaryStore::load_json(&store_path) {
+            Ok(store) => store,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => DictionaryStore::new(),
+            Err(err) => return Err(err),
         };
         live.try_reload(&store)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
