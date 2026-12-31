@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use pellin_common::take_lifecycle::{
     has_valid_wav, read_bounded_json, write_atomic_json, TakeRecord, TakeRetentionPolicy,
-    TakeStatus, TakeStore,
+    TakeStatus, TakeStorageStats, TakeStore,
 };
 use pellin_core::decode::{list_engine_availability, Engine, EngineAvailability};
 use pellin_core::dictionary::{
@@ -95,6 +95,7 @@ impl DictationRow {
 #[derive(Debug, Default, Clone)]
 pub struct PastDictationsModel {
     rows: Vec<DictationRow>,
+    storage_stats: TakeStorageStats,
 }
 
 impl PastDictationsModel {
@@ -106,15 +107,24 @@ impl PastDictationsModel {
         SHEET_PAST_DICTATIONS
     }
 
-    /// Loads all takes from `store`, ordered newest-first (`TakeStore::list_all` order).
+    /// Loads all takes from `store`, ordered newest-first (`TakeStore::list_all` order),
+    /// and refreshes cached [`TakeStorageStats`] in lockstep.
     pub fn refresh(&mut self, store: &TakeStore) -> io::Result<()> {
         let records = store.list_all()?;
+        let stats = store.storage_stats()?;
         self.rows = records.into_iter().map(DictationRow::from_record).collect();
+        self.storage_stats = stats;
         Ok(())
     }
 
     pub fn rows(&self) -> &[DictationRow] {
         &self.rows
+    }
+
+    /// Returns the cached [`TakeStorageStats`] from the most recent [`Self::refresh`].
+    #[must_use]
+    pub fn storage_stats(&self) -> TakeStorageStats {
+        self.storage_stats
     }
 
     /// Count of orphaned takes awaiting one-click `Try again`.

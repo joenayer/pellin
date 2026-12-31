@@ -411,3 +411,41 @@ fn settings_engine_selection_defaults_to_parakeet_and_switches_to_cohere() {
         "stale kebab-case name must be rejected"
     );
 }
+
+#[test]
+fn past_dictations_refresh_caches_storage_stats_in_sync_with_rows() {
+    let dir = unique_temp_dir("past_dictations_stats");
+    let store = TakeStore::new(&dir).expect("init take store");
+
+    let mut past = PastDictationsModel::new();
+    assert_eq!(past.storage_stats().total_takes, 0);
+    assert_eq!(past.storage_stats().total_bytes(), 0);
+
+    let mut wav = vec![0u8; 160];
+    wav[0..4].copy_from_slice(b"RIFF");
+    wav[8..12].copy_from_slice(b"WAVE");
+    store.begin_recording("p-deliv").unwrap();
+    store.commit_audio("p-deliv", &wav).unwrap();
+    store
+        .mark_delivered("p-deliv", "hello".into(), "Hello.".into())
+        .unwrap();
+
+    store.begin_recording("p-orphan").unwrap();
+    store.commit_audio("p-orphan", &wav).unwrap();
+    store.mark_orphaned("p-orphan", "killed".into()).unwrap();
+
+    past.refresh(&store).expect("refresh past dictations");
+    assert_eq!(past.rows().len(), 2);
+    let stats = past.storage_stats();
+    assert_eq!(stats.total_takes, 2);
+    assert_eq!(stats.delivered_takes, 1);
+    assert_eq!(stats.orphaned_takes, 1);
+    assert_eq!(stats.total_wav_bytes, 320);
+    assert!(stats.total_meta_bytes > 0);
+    assert_eq!(
+        stats.total_bytes(),
+        stats.total_wav_bytes + stats.total_meta_bytes
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

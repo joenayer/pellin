@@ -7,6 +7,11 @@
 //!   on `Shutdown` or `stdin` EOF.
 //! - `pellin --list-engines [--models-dir <DIR>]`: Inspects on-disk ASR model
 //!   pack availability as compact JSON.
+//! - `pellin --take-stats [--takes-dir <DIR>]`: Prints read-only take count and
+//!   disk usage statistics as compact JSON without creating missing directories.
+//! - `pellin --prune-takes [--takes-dir <DIR>] [--settings <PATH>]`: Enforces the
+//!   configured `TakeRetentionPolicy` (preserving active & `Orphaned` takes) and
+//!   prints the resulting `PruneReport` as compact JSON.
 
 use std::env;
 use std::fs;
@@ -16,6 +21,9 @@ use std::process;
 use std::time::Instant;
 
 use pellin_common::supervisor::WorkerHandle;
+use pellin_common::take_lifecycle::{
+    PruneReport, TakeRetentionPolicy, TakeStorageStats, TakeStore,
+};
 use pellin_common::worker_ipc::{
     read_frame, write_frame, WorkerRequest, WorkerResponse, PROTOCOL_VERSION, WORKER_FLAG,
 };
@@ -24,6 +32,7 @@ use pellin_core::decode::{
 };
 use pellin_core::prep;
 use pellin_core::wav;
+use pellin_ui::sheets::SettingsModel;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -62,6 +71,35 @@ fn main() {
         let models_dir = resolve_models_dir(&args[1..]);
         println!("{}", format_engines_json(&models_dir));
         return;
+    }
+
+    if args.first().map(String::as_str) == Some("--take-stats") {
+        let takes_dir = resolve_takes_dir(&args[1..]);
+        match run_take_stats(&takes_dir) {
+            Ok(stats) => {
+                println!("{}", format_take_stats_json(&stats));
+                return;
+            }
+            Err(err) => {
+                eprintln!("pellin --take-stats failed: {err}");
+                process::exit(1);
+            }
+        }
+    }
+
+    if args.first().map(String::as_str) == Some("--prune-takes") {
+        let takes_dir = resolve_takes_dir(&args[1..]);
+        let settings_path = flag_value(&args[1..], "--settings").map(PathBuf::from);
+        match run_prune_takes(&takes_dir, settings_path.as_deref()) {
+            Ok(report) => {
+                println!("{}", format_prune_report_json(&report));
+                return;
+            }
+            Err(err) => {
+                eprintln!("pellin --prune-takes failed: {err}");
+                process::exit(1);
+            }
+        }
     }
 
     println!(
@@ -338,6 +376,72 @@ fn resolve_models_dir(args: &[String]) -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|parent| parent.join("models")))
         .unwrap_or_else(|| PathBuf::from("models"))
+}
+
+fn resolve_takes_dir(args: &[String]) -> PathBuf {
+    if let Some(dir) = flag_value(args, "--takes-dir") {
+        return PathBuf::from(dir);
+    }
+    if let Ok(dir) = env::var("PELLIN_TAKES_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|parent| parent.join("takes")))
+        .unwrap_or_else(|| PathBuf::from("takes"))
+}
+
+fn run_take_stats(takes_dir: &Path) -> io::Result<TakeStorageStats> {
+    match fs::symlink_metadata(takes_dir) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(TakeStorageStats::default()),
+        Err(err) => return Err(err),
+        Ok(_) => {}
+    }
+    TakeStore::new(takes_dir)?.storage_stats()
+}
+
+fn run_prune_takes(takes_dir: &Path, settings_path: Option<&Path>) -> io::Result<PruneReport> {
+    let policy = match settings_path {
+        Some(path) => SettingsModel::load_or_default(path)?.retention,
+        None => TakeRetentionPolicy::default(),
+    };
+    match fs::symlink_metadata(takes_dir) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(PruneReport::default()),
+        Err(err) => return Err(err),
+        Ok(_) => {}
+    }
+    TakeStore::new(takes_dir)?.prune_takes(policy)
+}
+
+fn format_take_stats_json(stats: &TakeStorageStats) -> String {
+    format!(
+        "{{\"total_takes\":{},\"delivered_takes\":{},\"orphaned_takes\":{},\"failed_takes\":{},\"active_takes\":{},\"total_wav_bytes\":{},\"total_meta_bytes\":{},\"total_bytes\":{}}}",
+        stats.total_takes,
+        stats.delivered_takes,
+        stats.orphaned_takes,
+        stats.failed_takes,
+        stats.active_takes,
+        stats.total_wav_bytes,
+        stats.total_meta_bytes,
+        stats.total_bytes()
+    )
+}
+
+fn format_prune_report_json(report: &PruneReport) -> String {
+    let ids: Vec<String> = report
+        .deleted_take_ids
+        .iter()
+        .map(|id| format!("\"{}\"", escape_json(id)))
+        .collect();
+    format!(
+        "{{\"deleted_take_ids\":[{}],\"reclaimed_bytes\":{},\"preserved_orphaned\":{},\"preserved_active\":{}}}",
+        ids.join(","),
+        report.reclaimed_bytes,
+        report.preserved_orphaned,
+        report.preserved_active
+    )
 }
 
 fn format_engines_json(models_dir: &Path) -> String {
