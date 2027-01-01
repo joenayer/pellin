@@ -20,7 +20,7 @@ use pellin_core::dictionary::{
 };
 use pellin_core::postprocess::{postprocess_transcript_with_snippets, PostprocessOptions};
 use pellin_core::snippets::LiveSnippets;
-use pellin_core::target_app::TargetAppContext;
+use pellin_core::target_app::{normalize_app_id_token, TargetAppContext};
 use pellin_ui::sheets::{AsrEngineChoice, SettingsModel};
 
 /// Attempts to dispatch a non-worker CLI subcommand.
@@ -1100,6 +1100,8 @@ struct SettingsUpdate {
     max_delivered: Option<usize>,
     max_failed: Option<usize>,
     max_total_wav_bytes: Option<Option<u64>>,
+    add_verbatim_apps: Vec<String>,
+    remove_verbatim_apps: Vec<String>,
 }
 
 impl SettingsUpdate {
@@ -1109,7 +1111,18 @@ impl SettingsUpdate {
             && self.max_delivered.is_none()
             && self.max_failed.is_none()
             && self.max_total_wav_bytes.is_none()
+            && self.add_verbatim_apps.is_empty()
+            && self.remove_verbatim_apps.is_empty()
     }
+}
+
+fn parse_verbatim_app_flag(flag: &str, val: &str) -> io::Result<String> {
+    normalize_app_id_token(val).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid app id {val:?} for `{flag}`"),
+        )
+    })
 }
 
 fn assign_unique_value<T>(slot: &mut Option<T>, flag: &str, value: T) -> io::Result<()> {
@@ -1269,6 +1282,28 @@ fn parse_update_settings_cli_args(args: &[String]) -> io::Result<(PathBuf, Setti
                 parse_opt_u64_flag("--max-wav-bytes", val)?,
             )?;
             i += 1;
+        } else if arg == "--add-verbatim-app" {
+            let val = next_flag_value(args, i, "--add-verbatim-app")?;
+            update
+                .add_verbatim_apps
+                .push(parse_verbatim_app_flag("--add-verbatim-app", val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--add-verbatim-app=") {
+            update
+                .add_verbatim_apps
+                .push(parse_verbatim_app_flag("--add-verbatim-app", val)?);
+            i += 1;
+        } else if arg == "--remove-verbatim-app" {
+            let val = next_flag_value(args, i, "--remove-verbatim-app")?;
+            update
+                .remove_verbatim_apps
+                .push(parse_verbatim_app_flag("--remove-verbatim-app", val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--remove-verbatim-app=") {
+            update
+                .remove_verbatim_apps
+                .push(parse_verbatim_app_flag("--remove-verbatim-app", val)?);
+            i += 1;
         } else if arg.starts_with('-') {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1314,6 +1349,12 @@ fn run_update_settings(settings_path: &Path, update: SettingsUpdate) -> io::Resu
     }
     if retention_changed {
         settings.set_retention(retention);
+    }
+    for app_id in &update.add_verbatim_apps {
+        let _ = settings.add_verbatim_app(app_id);
+    }
+    for app_id in &update.remove_verbatim_apps {
+        let _ = settings.remove_verbatim_app(app_id);
     }
     settings.save_atomic(settings_path)?;
     Ok(settings)
@@ -1504,14 +1545,20 @@ fn run_postprocess(spec: PostprocessArgs) -> io::Result<PostprocessCliReport> {
     let snippet_store = crate::cli_snippets::run_list_snippets(spec.snippets_path.as_deref())?;
     let live_snippets = LiveSnippets::try_new(&snippet_store)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
-    let base_cleanup = match spec.settings_path.as_deref() {
-        Some(path) => run_show_settings(Some(path))?.cleanup_opt_in,
-        None if spec.cleanup_override.is_some() => false,
-        None => run_show_settings(None)?.cleanup_opt_in,
+    let settings = match spec.settings_path.as_deref() {
+        Some(path) => Some(run_show_settings(Some(path))?),
+        None if spec.cleanup_override.is_some() => run_show_settings(None).ok(),
+        None => Some(run_show_settings(None)?),
     };
+    let base_cleanup = settings.as_ref().map(|s| s.cleanup_opt_in).unwrap_or(false);
     let cleanup_opt_in = spec.cleanup_override.unwrap_or(base_cleanup);
+    let verbatim_apps = settings.map(|s| s.verbatim_apps).unwrap_or_default();
     let target = TargetAppContext::desktop(spec.app_id.as_deref(), spec.window_title.as_deref());
-    let opts = PostprocessOptions::for_target_app(cleanup_opt_in, &target);
+    let opts = PostprocessOptions::for_target_app_with_verbatim_apps(
+        cleanup_opt_in,
+        &target,
+        &verbatim_apps,
+    );
     let output = postprocess_transcript_with_snippets(&spec.text, &live_dict, &live_snippets, opts);
     let snippet_count = live_snippets.pattern_count();
     Ok(PostprocessCliReport {
@@ -1601,8 +1648,18 @@ fn format_settings_json(settings: &SettingsModel) -> String {
         max_failed,
         max_total_wav_bytes,
     } = settings.retention;
+    let mut verbatim_apps_json = String::from("[");
+    for (idx, app) in settings.verbatim_apps.iter().enumerate() {
+        if idx > 0 {
+            verbatim_apps_json.push(',');
+        }
+        verbatim_apps_json.push('"');
+        verbatim_apps_json.push_str(&escape_json(app));
+        verbatim_apps_json.push('"');
+    }
+    verbatim_apps_json.push(']');
     format!(
-        "{{\"shortcut_key\":\"{}\",\"hands_free_chord\":\"{}\",\"engine\":\"{}\",\"cleanup_opt_in\":{},\"retention\":{{\"max_delivered\":{max_delivered},\"max_failed\":{max_failed},\"max_total_wav_bytes\":{}}},\"verbatim_first\":{},\"attached_numbers_only\":{}}}",
+        "{{\"shortcut_key\":\"{}\",\"hands_free_chord\":\"{}\",\"engine\":\"{}\",\"cleanup_opt_in\":{},\"retention\":{{\"max_delivered\":{max_delivered},\"max_failed\":{max_failed},\"max_total_wav_bytes\":{}}},\"verbatim_first\":{},\"attached_numbers_only\":{},\"verbatim_apps\":{verbatim_apps_json}}}",
         escape_json(&settings.shortcut_key),
         escape_json(&settings.hands_free_chord),
         escape_json(settings.engine.config_id()),

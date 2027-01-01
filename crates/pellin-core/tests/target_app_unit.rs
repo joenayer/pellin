@@ -138,3 +138,52 @@ fn postprocess_options_for_target_app_blocks_cleanup_in_ai_apps_and_allows_in_st
     let std_out = postprocess_transcript("um ship ship pell in", &live, std_opts);
     assert_eq!(std_out.text, "Ship Pellin.");
 }
+
+#[test]
+fn custom_verbatim_apps_lock_cleanup_while_preserving_builtin_ai_invariant() {
+    use pellin_core::target_app::{
+        is_verbatim_locked_app, normalize_app_id_token, normalize_verbatim_apps,
+    };
+
+    assert_eq!(
+        normalize_app_id_token("C:\\Program Files\\WezTerm\\WezTerm.EXE"),
+        Some("wezterm".to_string())
+    );
+    assert_eq!(
+        normalize_app_id_token("  com.termux  "),
+        Some("com.termux".to_string())
+    );
+    assert_eq!(normalize_app_id_token("   "), None);
+    assert_eq!(normalize_app_id_token("bad\napp"), None);
+
+    let normalized = normalize_verbatim_apps(&[
+        "WezTerm.exe".to_string(),
+        "wezterm".to_string(),
+        "com.termux".to_string(),
+        "  ".to_string(),
+    ]);
+    assert_eq!(
+        normalized,
+        vec!["wezterm".to_string(), "com.termux".to_string()]
+    );
+
+    let term = TargetAppContext::desktop(Some("/usr/bin/wezterm"), Some("bash"));
+    assert!(!is_ai_app(&term));
+    assert!(is_verbatim_locked_app(&term, &normalized));
+
+    let opts = PostprocessOptions::for_target_app_with_verbatim_apps(true, &term, &normalized);
+    assert!(opts.target_is_ai_app);
+    assert!(!opts.cleanup_enabled());
+
+    // Built-in AI apps stay locked even when custom list is empty
+    let ai = TargetAppContext::android_package("com.anthropic.claude");
+    assert!(is_verbatim_locked_app(&ai, &[]));
+
+    // Non-matching standard app still allows cleanup when opted in
+    let mail = TargetAppContext::desktop(Some("thunderbird.exe"), Some("Inbox"));
+    assert!(!is_verbatim_locked_app(&mail, &normalized));
+    assert!(
+        PostprocessOptions::for_target_app_with_verbatim_apps(true, &mail, &normalized)
+            .cleanup_enabled()
+    );
+}

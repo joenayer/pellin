@@ -944,3 +944,41 @@ fn snippets_model_import_export_txt_atomic_persist_and_hot_reload() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_model_custom_verbatim_apps_persist_and_guard_cleanup() {
+    let dir = unique_temp_dir("settings_verbatim_apps");
+    let path = dir.join("settings.json");
+
+    let mut settings = pellin_ui::sheets::SettingsModel::default();
+    settings.set_cleanup_opt_in(true);
+    assert!(settings.add_verbatim_app("C:\\Tools\\WezTerm.EXE"));
+    assert!(!settings.add_verbatim_app("wezterm")); // duplicate
+    assert!(!settings.add_verbatim_app("  ")); // invalid
+    assert!(settings.add_verbatim_app("ghostty.desktop"));
+    assert_eq!(
+        settings.verbatim_apps,
+        vec!["wezterm".to_string(), "ghostty".to_string()]
+    );
+
+    let term = pellin_core::target_app::TargetAppContext::desktop(Some("wezterm"), Some("zsh"));
+    assert!(settings.is_verbatim_locked(&term));
+    assert!(!settings.effective_cleanup_for_target(&term));
+
+    let notes = pellin_core::target_app::TargetAppContext::desktop(Some("notepad.exe"), None);
+    assert!(!settings.is_verbatim_locked(&notes));
+    assert!(settings.effective_cleanup_for_target(&notes));
+
+    settings.save_atomic(&path).expect("save_atomic");
+    let mut reloaded =
+        pellin_ui::sheets::SettingsModel::load_existing(&path).expect("load_existing");
+    assert_eq!(
+        reloaded.verbatim_apps,
+        vec!["wezterm".to_string(), "ghostty".to_string()]
+    );
+    assert!(reloaded.remove_verbatim_app("WEZTERM.exe"));
+    assert!(!reloaded.remove_verbatim_app("wezterm"));
+    assert_eq!(reloaded.verbatim_apps, vec!["ghostty".to_string()]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

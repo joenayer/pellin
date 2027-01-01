@@ -297,7 +297,11 @@ impl DictationPipeline {
         paster: &mut dyn PasteSink,
         adapter: &mut dyn NativeSurfaceAdapter,
     ) -> io::Result<DictationOutcome> {
-        let opts = PostprocessOptions::for_target_app(self.app.settings().cleanup_opt_in, target);
+        let opts = PostprocessOptions::for_target_app_with_verbatim_apps(
+            self.app.settings().cleanup_opt_in,
+            target,
+            &self.app.settings().verbatim_apps,
+        );
         self.retry_take(take_id, opts.target_is_ai_app, decoder, paster, adapter)
     }
 

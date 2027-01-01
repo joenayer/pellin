@@ -1010,3 +1010,57 @@ fn android_snippets_bridge_import_export_txt_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_settings_and_take_bridge_custom_verbatim_apps_parity() {
+    let dir = temp_dir("android_verbatim_apps");
+    let settings_path = dir.join("settings.json");
+    let dict_path = dir.join("dict.json");
+    let takes_dir = dir.join("takes");
+
+    let mut settings =
+        pellin_android_ffi::engine_bridge::AndroidSettingsBridge::open(&settings_path)
+            .expect("open settings");
+    settings.set_cleanup_opt_in(true).expect("enable cleanup");
+    assert!(settings
+        .add_verbatim_app("com.termux")
+        .expect("add com.termux"));
+    assert!(!settings
+        .add_verbatim_app("COM.TERMUX")
+        .expect("duplicate no-op"));
+    assert!(settings.is_verbatim_locked_package("com.termux"));
+    assert!(settings.is_verbatim_locked_package("com.anthropic.claude"));
+    assert!(!settings.is_verbatim_locked_package("com.whatsapp"));
+
+    let exported = settings.export_settings_json().expect("export json");
+    assert!(exported.contains(r#""verbatim_apps":["com.termux"]"#));
+
+    let dict = pellin_android_ffi::dictionary_bridge::AndroidDictionaryBridge::open(&dict_path)
+        .expect("open dict");
+    let takes =
+        pellin_android_ffi::take_bridge::AndroidTakeBridge::open(&takes_dir).expect("open takes");
+    let rec_termux = takes
+        .commit_pcm16_mono_audio("take_termux", SAMPLE_RATE, &[0, 500, -500])
+        .expect("commit termux");
+    let done_termux = takes
+        .complete_take_for_android_package(
+            &rec_termux.take_id,
+            "um ship ship now",
+            &dict,
+            &settings,
+            "com.termux",
+        )
+        .expect("complete termux");
+    assert_eq!(
+        done_termux.delivered_text.as_deref(),
+        Some("um ship ship now")
+    );
+
+    // Removing com.termux restores cleanup for that package while keeping built-in AI apps locked
+    assert!(settings
+        .remove_verbatim_app("com.termux")
+        .expect("remove com.termux"));
+    assert!(!settings.is_verbatim_locked_package("com.termux"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
