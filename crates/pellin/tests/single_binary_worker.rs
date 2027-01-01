@@ -4438,3 +4438,174 @@ fn cli_update_word_edits_active_and_staged_in_place_and_enforces_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_approve_and_reject_all_words_batch_review_and_guards() {
+    let dir = std::env::temp_dir().join(format!(
+        "pellin-cli-batch-staged-words-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let dict_path = dir.join("dictionary.json");
+    let dict_str = dict_path.to_string_lossy().to_string();
+
+    // Seed 1 active + 2 staged entries
+    for args in [
+        vec!["--add-word", "--id", "w1", "--spoken", "veeqo", "Veeqo"],
+        vec![
+            "--add-word",
+            "--id",
+            "s1",
+            "--staged",
+            "--spoken",
+            "claud",
+            "Claude",
+        ],
+        vec![
+            "--add-word",
+            "--id",
+            "s2",
+            "--staged",
+            "--spoken",
+            "kube",
+            "kubectl",
+        ],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(args)
+            .args(["--dictionary", &dict_str])
+            .output()
+            .expect("seed word");
+        assert!(out.status.success());
+    }
+
+    // Batch approve all staged words
+    let app = std::process::Command::new(pellin_bin())
+        .args(["--approve-all-words", "--dictionary", &dict_str])
+        .output()
+        .expect("run --approve-all-words");
+    assert!(
+        app.status.success(),
+        "approve-all failed: {}",
+        String::from_utf8_lossy(&app.stderr)
+    );
+    let app_json = String::from_utf8_lossy(&app.stdout);
+    assert!(
+        app_json.contains("\"approved_ids\":[\"s1\",\"s2\"]"),
+        "got {app_json}"
+    );
+    assert!(app_json.contains("\"approved_count\":2"), "got {app_json}");
+    assert!(app_json.contains("\"active_count\":3"), "got {app_json}");
+    assert!(app_json.contains("\"staged_count\":0"), "got {app_json}");
+    assert!(app_json.contains("\"active_rules\":3"), "got {app_json}");
+
+    // Second approve-all is a clean 0-count no-op
+    let app2 = std::process::Command::new(pellin_bin())
+        .args(["--approve-all-words", &format!("--dictionary={dict_str}")])
+        .output()
+        .expect("run second --approve-all-words");
+    assert!(app2.status.success());
+    let app2_json = String::from_utf8_lossy(&app2.stdout);
+    assert!(
+        app2_json.contains("\"approved_count\":0"),
+        "got {app2_json}"
+    );
+
+    // Seed 2 more staged entries and batch reject them
+    for args in [
+        vec![
+            "--add-word",
+            "--id",
+            "r1",
+            "--staged",
+            "--spoken",
+            "prome",
+            "Prometheus",
+        ],
+        vec![
+            "--add-word",
+            "--id",
+            "r2",
+            "--staged",
+            "--spoken",
+            "graf",
+            "Grafana",
+        ],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(args)
+            .args(["--dictionary", &dict_str])
+            .output()
+            .expect("seed staged");
+        assert!(out.status.success());
+    }
+
+    let rej = std::process::Command::new(pellin_bin())
+        .args(["--reject-all-words", &format!("--dictionary={dict_str}")])
+        .output()
+        .expect("run --reject-all-words");
+    assert!(
+        rej.status.success(),
+        "reject-all failed: {}",
+        String::from_utf8_lossy(&rej.stderr)
+    );
+    let rej_json = String::from_utf8_lossy(&rej.stdout);
+    assert!(
+        rej_json.contains("\"rejected_ids\":[\"r1\",\"r2\"]"),
+        "got {rej_json}"
+    );
+    assert!(rej_json.contains("\"rejected_count\":2"), "got {rej_json}");
+    assert!(rej_json.contains("\"active_count\":3"), "got {rej_json}");
+    assert!(rej_json.contains("\"staged_count\":0"), "got {rej_json}");
+
+    // Verify --postprocess reflects approved words and excludes rejected words
+    let pp = std::process::Command::new(pellin_bin())
+        .args([
+            "--postprocess",
+            "ask claud and prome",
+            "--dictionary",
+            &dict_str,
+        ])
+        .output()
+        .expect("run --postprocess");
+    assert!(pp.status.success());
+    let pp_json = String::from_utf8_lossy(&pp.stdout);
+    assert!(
+        pp_json.contains("\"text\":\"ask Claude and prome\""),
+        "got {pp_json}"
+    );
+
+    // Guards: unknown flags, extra positional args, duplicate --dictionary
+    for bad_args in [
+        vec!["--approve-all-words", "--bogus", "--dictionary", &dict_str],
+        vec!["--approve-all-words", "extra", "--dictionary", &dict_str],
+        vec![
+            "--approve-all-words",
+            "--dictionary",
+            &dict_str,
+            "--dictionary",
+            &dict_str,
+        ],
+        vec!["--reject-all-words", "--bogus", "--dictionary", &dict_str],
+        vec!["--reject-all-words", "extra", "--dictionary", &dict_str],
+        vec![
+            "--reject-all-words",
+            "--dictionary",
+            &dict_str,
+            "--dictionary",
+            &dict_str,
+        ],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid batch staged words");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

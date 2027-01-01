@@ -1,7 +1,7 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--show-settings`,
 //! `--update-settings`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
-//! `--approve-word`, `--reject-word`, `--record-edit`, `--enable-word`, `--disable-word`, `--remove-word`,
+//! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--remove-word`,
 //! `--postprocess`).
 
 use std::env;
@@ -274,6 +274,34 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --reject-word failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--approve-all-words" => {
+            match parse_single_path_flag(&args[1..], "--dictionary")
+                .and_then(|dict_path| run_approve_all_words(dict_path.as_deref()))
+                .and_then(|report| {
+                    write_stdout(&format!("{}\n", format_batch_approve_words_json(&report)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --approve-all-words failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--reject-all-words" => {
+            match parse_single_path_flag(&args[1..], "--dictionary")
+                .and_then(|dict_path| run_reject_all_words(dict_path.as_deref()))
+                .and_then(|report| {
+                    write_stdout(&format!("{}\n", format_batch_reject_words_json(&report)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --reject-all-words failed: {err}");
                     process::exit(1);
                 }
             }
@@ -1546,6 +1574,103 @@ fn format_word_review_json(id_field: &str, id: &str, total_entries: usize) -> St
     format!(
         "{{\"{id_field}\":\"{}\",\"total_entries\":{total_entries}}}",
         escape_json(id)
+    )
+}
+
+struct BatchApproveWordsReport {
+    approved_ids: Vec<String>,
+    active_count: usize,
+    staged_count: usize,
+    active_rules: usize,
+}
+
+struct BatchRejectWordsReport {
+    rejected_ids: Vec<String>,
+    active_count: usize,
+    staged_count: usize,
+}
+
+fn run_approve_all_words(dict_path: Option<&Path>) -> io::Result<BatchApproveWordsReport> {
+    let path = dict_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_dictionary_path);
+    let mut store = DictionaryStore::load_json(&path)?;
+    let approved_ids = store.approve_all_staged();
+    let compiled = CompiledDictionary::compile(store.entries())
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    if !approved_ids.is_empty() {
+        store.save_atomic_json(&path)?;
+    }
+    let active_count = store
+        .entries()
+        .iter()
+        .filter(|e| e.status == EntryStatus::Active)
+        .count();
+    let staged_count = store
+        .entries()
+        .iter()
+        .filter(|e| e.status == EntryStatus::Staged)
+        .count();
+    Ok(BatchApproveWordsReport {
+        approved_ids,
+        active_count,
+        staged_count,
+        active_rules: compiled.rule_count(),
+    })
+}
+
+fn run_reject_all_words(dict_path: Option<&Path>) -> io::Result<BatchRejectWordsReport> {
+    let path = dict_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_dictionary_path);
+    let mut store = DictionaryStore::load_json(&path)?;
+    let rejected_ids = store.reject_all_staged();
+    if !rejected_ids.is_empty() {
+        store.save_atomic_json(&path)?;
+    }
+    let active_count = store
+        .entries()
+        .iter()
+        .filter(|e| e.status == EntryStatus::Active)
+        .count();
+    let staged_count = store
+        .entries()
+        .iter()
+        .filter(|e| e.status == EntryStatus::Staged)
+        .count();
+    Ok(BatchRejectWordsReport {
+        rejected_ids,
+        active_count,
+        staged_count,
+    })
+}
+
+fn format_json_string_array(items: &[String]) -> String {
+    let quoted: Vec<String> = items
+        .iter()
+        .map(|s| format!("\"{}\"", escape_json(s)))
+        .collect();
+    format!("[{}]", quoted.join(","))
+}
+
+fn format_batch_approve_words_json(report: &BatchApproveWordsReport) -> String {
+    format!(
+        "{{\"approved_ids\":{},\"approved_count\":{},\"active_count\":{},\"staged_count\":{},\"active_rules\":{}}}",
+        format_json_string_array(&report.approved_ids),
+        report.approved_ids.len(),
+        report.active_count,
+        report.staged_count,
+        report.active_rules,
+    )
+}
+
+fn format_batch_reject_words_json(report: &BatchRejectWordsReport) -> String {
+    format!(
+        "{{\"rejected_ids\":{},\"rejected_count\":{},\"active_count\":{},\"staged_count\":{}}}",
+        format_json_string_array(&report.rejected_ids),
+        report.rejected_ids.len(),
+        report.active_count,
+        report.staged_count,
     )
 }
 
