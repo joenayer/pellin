@@ -3031,3 +3031,357 @@ fn cli_postprocess_applies_dictionary_cleanup_and_ai_app_block_with_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn extract_json_string_field(json: &str, key: &str) -> String {
+    let needle = format!("\"{key}\":\"");
+    let start = json
+        .find(&needle)
+        .unwrap_or_else(|| panic!("missing JSON field `{key}` in `{json}`"))
+        + needle.len();
+    let rest = &json[start..];
+    let end = rest
+        .find('"')
+        .unwrap_or_else(|| panic!("unterminated JSON string `{key}` in `{json}`"));
+    rest[..end].to_string()
+}
+
+#[test]
+fn cli_snippets_crud_persistence_and_security_guards() {
+    let dir = unique_temp_dir("cli_snippets_crud");
+    let snip_path = dir.join("snippets.json");
+
+    // 1. Default --list-snippets with missing PELLIN_SNIPPETS_PATH returns [] without creating file
+    let out = std::process::Command::new(pellin_bin())
+        .arg("--list-snippets")
+        .env("PELLIN_SNIPPETS_PATH", &snip_path)
+        .output()
+        .expect("run --list-snippets default");
+    assert!(
+        out.status.success(),
+        "default --list-snippets failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[]");
+    assert!(
+        !snip_path.exists(),
+        "--list-snippets must not create missing snippets file"
+    );
+
+    // 2. Explicit --list-snippets --snippets <missing> fails cleanly
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--list-snippets", "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("run --list-snippets explicit missing");
+    assert!(!out.status.success());
+
+    // 3. --add-snippet adds enabled snippet and persists atomically
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-snippet",
+            "my calendly",
+            "https://cal.com/joel",
+            "--snippets",
+        ])
+        .arg(&snip_path)
+        .output()
+        .expect("run --add-snippet");
+    assert!(
+        out.status.success(),
+        "--add-snippet failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let added = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let first_id = extract_json_string_field(&added, "id");
+    assert!(added.contains(r#""trigger":"my calendly""#), "got {added}");
+    assert!(
+        added.contains(r#""expansion":"https://cal.com/joel""#),
+        "got {added}"
+    );
+    assert!(added.contains(r#""enabled":true"#), "got {added}");
+    assert!(added.contains(r#""active_patterns":1"#), "got {added}");
+
+    // 4. --add-snippet with --disabled stores disabled snippet (active_patterns stays 1)
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-snippet",
+            "sign off",
+            "Best,\nJoel",
+            "--disabled",
+            "--snippets",
+        ])
+        .arg(&snip_path)
+        .output()
+        .expect("run --add-snippet --disabled");
+    assert!(
+        out.status.success(),
+        "--add-snippet --disabled failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let second = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let second_id = extract_json_string_field(&second, "id");
+    assert!(second.contains(r#""enabled":false"#), "got {second}");
+    assert!(second.contains(r#""active_patterns":1"#), "got {second}");
+
+    // 5. Duplicate trigger (case-insensitive) fails cleanly
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-snippet",
+            "MY CALENDLY",
+            "https://other",
+            "--snippets",
+        ])
+        .arg(&snip_path)
+        .output()
+        .expect("run duplicate --add-snippet");
+    assert!(!out.status.success());
+
+    // 6. --update-snippet updates trigger & expansion
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--update-snippet",
+            &first_id,
+            "my calendly",
+            "https://cal.com/pellin",
+            "--snippets",
+        ])
+        .arg(&snip_path)
+        .output()
+        .expect("run --update-snippet");
+    assert!(
+        out.status.success(),
+        "--update-snippet failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let updated = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(
+        updated.contains(r#""expansion":"https://cal.com/pellin""#),
+        "got {updated}"
+    );
+    assert!(updated.contains(r#""active_patterns":1"#), "got {updated}");
+
+    // 7. --enable-snippet and --disable-snippet toggle active_patterns
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--enable-snippet", &second_id, "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("run --enable-snippet");
+    assert!(out.status.success());
+    let enabled = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert_eq!(
+        enabled,
+        format!(r#"{{"enabled_id":"{second_id}","active_patterns":2}}"#)
+    );
+
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--disable-snippet", &first_id, "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("run --disable-snippet");
+    assert!(out.status.success());
+    let disabled = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert_eq!(
+        disabled,
+        format!(r#"{{"disabled_id":"{first_id}","active_patterns":1}}"#)
+    );
+
+    // 8. --list-snippets returns both entries
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--list-snippets", "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("run --list-snippets populated");
+    assert!(out.status.success());
+    let listed = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert!(listed.starts_with('[') && listed.ends_with(']'));
+    assert!(listed.contains(&first_id) && listed.contains(&second_id));
+    assert!(listed.contains(r#"Best,\nJoel"#), "got {listed}");
+
+    // 9. --remove-snippet removes entry and missing ID fails
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--remove-snippet", &first_id, "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("run --remove-snippet");
+    assert!(out.status.success());
+    let removed = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert_eq!(
+        removed,
+        format!(r#"{{"removed_id":"{first_id}","active_patterns":1}}"#)
+    );
+
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--remove-snippet", "missing-id", "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("run missing --remove-snippet");
+    assert!(!out.status.success());
+
+    // 10. Reject directory path & empty trigger
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--list-snippets", "--snippets"])
+        .arg(&dir)
+        .output()
+        .expect("run --list-snippets dir");
+    assert!(!out.status.success());
+
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--add-snippet", "   ", "val", "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("run empty trigger --add-snippet");
+    assert!(!out.status.success());
+
+    // 11. `--` terminator allows leading-dash trigger/expansion and ID commands
+    let eq_flag = format!("--snippets={}", snip_path.display());
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--add-snippet", &eq_flag, "--", "-dash", "-expanded"])
+        .output()
+        .expect("run --add-snippet with -- and --snippets=");
+    assert!(
+        out.status.success(),
+        "--add-snippet with -- failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dash_id = extract_json_string_field(&String::from_utf8_lossy(&out.stdout), "id");
+
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--disable-snippet", &eq_flag, "--", &dash_id])
+        .output()
+        .expect("run --disable-snippet with --");
+    assert!(
+        out.status.success(),
+        "--disable-snippet with -- failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 12. Duplicate --snippets flag is rejected
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--list-snippets", &eq_flag, "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("run duplicate --snippets");
+    assert!(!out.status.success());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_postprocess_applies_snippets_after_dictionary_even_in_ai_apps() {
+    let dir = unique_temp_dir("cli_postprocess_snippets");
+    let dict_path = dir.join("dictionary.json");
+    let snip_path = dir.join("snippets.json");
+
+    // Seed dictionary rule "pell in" -> "Pellin"
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-word",
+            "Pellin",
+            "--spoken",
+            "pell in",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("seed dictionary");
+    assert!(out.status.success());
+
+    // Seed snippets "pellin repo" -> URL and "sign off" -> multiline
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-snippet",
+            "pellin repo",
+            "https://github.com/joenayer/pellin",
+            "--snippets",
+        ])
+        .arg(&snip_path)
+        .output()
+        .expect("seed repo snippet");
+    assert!(out.status.success());
+
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--add-snippet", "sign off", "Best,\nJoel", "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("seed sign off snippet");
+    assert!(out.status.success());
+
+    // 1. Inside an AI app (Claude): cleanup blocked, dictionary + snippets still expand!
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--postprocess",
+            "um check pell in repo please sign off",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .arg("--snippets")
+        .arg(&snip_path)
+        .args(["--cleanup=true", "--app-id", "claude"])
+        .output()
+        .expect("run --postprocess AI app with snippets");
+    assert!(
+        out.status.success(),
+        "--postprocess AI app failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        r#"{"text":"um check https://github.com/joenayer/pellin please Best,\nJoel","cleanup_opt_in":true,"target_is_ai_app":true,"cleanup_applied":false,"active_rules":1,"active_snippets":2}"#
+    );
+
+    // 2. Standard non-AI app (notepad): cleanup + dictionary + snippets all apply!
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--postprocess",
+            "um check pell in repo please sign off",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .arg("--snippets")
+        .arg(&snip_path)
+        .args(["--cleanup=true", "--app-id", "notepad.exe"])
+        .output()
+        .expect("run --postprocess standard app with snippets");
+    assert!(
+        out.status.success(),
+        "--postprocess standard app failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        r#"{"text":"Check https://github.com/joenayer/pellin please Best,\nJoel.","cleanup_opt_in":true,"target_is_ai_app":false,"cleanup_applied":true,"active_rules":1,"active_snippets":2}"#
+    );
+
+    // 3. Explicit --snippets=<empty> emits active_snippets:0, while omitted --snippets keeps 5-field JSON
+    let empty_snip = dir.join("empty_snippets.json");
+    std::fs::write(&empty_snip, r#"{"schema_version":1,"entries":[]}"#)
+        .expect("write empty snippets file");
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--postprocess", "hello world", "--dictionary"])
+        .arg(&dict_path)
+        .arg(format!("--snippets={}", empty_snip.display()))
+        .output()
+        .expect("run --postprocess with explicit empty --snippets=");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        r#"{"text":"hello world","cleanup_opt_in":false,"target_is_ai_app":false,"cleanup_applied":false,"active_rules":1,"active_snippets":0}"#
+    );
+
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--postprocess", "hello world", "--dictionary"])
+        .arg(&dict_path)
+        .env(
+            "PELLIN_SNIPPETS_PATH",
+            dir.join("nonexistent_snippets.json"),
+        )
+        .output()
+        .expect("run --postprocess without --snippets");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        r#"{"text":"hello world","cleanup_opt_in":false,"target_is_ai_app":false,"cleanup_applied":false,"active_rules":1}"#
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

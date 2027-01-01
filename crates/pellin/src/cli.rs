@@ -18,7 +18,8 @@ use pellin_core::dictionary::{
     CompiledDictionary, DictionaryEntry, DictionaryStore, EntrySource, EntryStatus, LiveDictionary,
     MAX_DICTIONARY_BYTES,
 };
-use pellin_core::postprocess::{postprocess_transcript, PostprocessOptions};
+use pellin_core::postprocess::{postprocess_transcript_with_snippets, PostprocessOptions};
+use pellin_core::snippets::LiveSnippets;
 use pellin_core::target_app::TargetAppContext;
 use pellin_ui::sheets::{AsrEngineChoice, SettingsModel};
 
@@ -282,7 +283,7 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
             }
             true
         }
-        _ => false,
+        _ => crate::cli_snippets::try_handle_snippet_command(args),
     }
 }
 
@@ -301,7 +302,7 @@ pub(crate) fn resolve_models_dir(args: &[String]) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("models"))
 }
 
-fn default_path_from_env_or_exe(env_key: &str, filename: &str) -> PathBuf {
+pub(crate) fn default_path_from_env_or_exe(env_key: &str, filename: &str) -> PathBuf {
     if let Some(raw) = env::var_os(env_key) {
         let non_empty = match raw.to_str() {
             Some(s) => !s.trim().is_empty(),
@@ -329,7 +330,7 @@ fn default_dictionary_path() -> PathBuf {
     default_path_from_env_or_exe("PELLIN_DICTIONARY_PATH", "dictionary.json")
 }
 
-fn assign_unique_path(
+pub(crate) fn assign_unique_path(
     slot: &mut Option<PathBuf>,
     flag: &str,
     val: &str,
@@ -357,7 +358,12 @@ fn assign_unique_path(
     Ok(())
 }
 
-fn next_flag_path<'a>(args: &'a [String], i: usize, flag: &str, kind: &str) -> io::Result<&'a str> {
+pub(crate) fn next_flag_path<'a>(
+    args: &'a [String],
+    i: usize,
+    flag: &str,
+    kind: &str,
+) -> io::Result<&'a str> {
     args.get(i + 1).map(String::as_str).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -366,7 +372,7 @@ fn next_flag_path<'a>(args: &'a [String], i: usize, flag: &str, kind: &str) -> i
     })
 }
 
-fn parse_single_path_flag(args: &[String], flag: &str) -> io::Result<Option<PathBuf>> {
+pub(crate) fn parse_single_path_flag(args: &[String], flag: &str) -> io::Result<Option<PathBuf>> {
     let prefix = format!("{flag}=");
     let mut path: Option<PathBuf> = None;
     let mut i = 0;
@@ -559,7 +565,7 @@ fn write_stdout_with<W: Write>(writer: &mut W, text: &str) -> io::Result<()> {
     }
 }
 
-fn write_stdout(text: &str) -> io::Result<()> {
+pub(crate) fn write_stdout(text: &str) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     write_stdout_with(&mut stdout, text)
 }
@@ -734,7 +740,7 @@ struct AddWordArgs {
     enabled: bool,
 }
 
-fn assign_unique_flag(slot: &mut bool, flag: &str) -> io::Result<()> {
+pub(crate) fn assign_unique_flag(slot: &mut bool, flag: &str) -> io::Result<()> {
     if *slot {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1316,6 +1322,7 @@ fn run_update_settings(settings_path: &Path, update: SettingsUpdate) -> io::Resu
 struct PostprocessArgs {
     text: String,
     dict_path: Option<PathBuf>,
+    snippets_path: Option<PathBuf>,
     settings_path: Option<PathBuf>,
     cleanup_override: Option<bool>,
     app_id: Option<String>,
@@ -1328,6 +1335,7 @@ struct PostprocessCliReport {
     target_is_ai_app: bool,
     cleanup_applied: bool,
     active_rules: usize,
+    active_snippets: Option<usize>,
 }
 
 fn parse_non_empty_text_flag(flag: &str, raw: &str) -> io::Result<String> {
@@ -1356,6 +1364,7 @@ fn parse_non_empty_text_flag(flag: &str, raw: &str) -> io::Result<String> {
 fn parse_postprocess_cli_args(args: &[String]) -> io::Result<PostprocessArgs> {
     let mut text: Option<String> = None;
     let mut dict_path: Option<PathBuf> = None;
+    let mut snippets_path: Option<PathBuf> = None;
     let mut settings_path: Option<PathBuf> = None;
     let mut cleanup_override: Option<bool> = None;
     let mut app_id: Option<String> = None;
@@ -1377,6 +1386,16 @@ fn parse_postprocess_cli_args(args: &[String]) -> io::Result<PostprocessArgs> {
             .flatten()
         {
             assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 1;
+        } else if !after_double_dash && arg == "--snippets" {
+            let val = next_flag_path(args, i, "--snippets", "file")?;
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 2;
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--snippets="))
+            .flatten()
+        {
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
             i += 1;
         } else if !after_double_dash && arg == "--settings" {
             let val = next_flag_path(args, i, "--settings", "file")?;
@@ -1469,6 +1488,7 @@ fn parse_postprocess_cli_args(args: &[String]) -> io::Result<PostprocessArgs> {
     Ok(PostprocessArgs {
         text,
         dict_path,
+        snippets_path,
         settings_path,
         cleanup_override,
         app_id,
@@ -1480,6 +1500,10 @@ fn run_postprocess(spec: PostprocessArgs) -> io::Result<PostprocessCliReport> {
     let store = run_list_words(spec.dict_path.as_deref())?;
     let live_dict = LiveDictionary::try_new(&store)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    let snippets_explicit = spec.snippets_path.is_some();
+    let snippet_store = crate::cli_snippets::run_list_snippets(spec.snippets_path.as_deref())?;
+    let live_snippets = LiveSnippets::try_new(&snippet_store)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
     let base_cleanup = match spec.settings_path.as_deref() {
         Some(path) => run_show_settings(Some(path))?.cleanup_opt_in,
         None if spec.cleanup_override.is_some() => false,
@@ -1488,13 +1512,15 @@ fn run_postprocess(spec: PostprocessArgs) -> io::Result<PostprocessCliReport> {
     let cleanup_opt_in = spec.cleanup_override.unwrap_or(base_cleanup);
     let target = TargetAppContext::desktop(spec.app_id.as_deref(), spec.window_title.as_deref());
     let opts = PostprocessOptions::for_target_app(cleanup_opt_in, &target);
-    let output = postprocess_transcript(&spec.text, &live_dict, opts);
+    let output = postprocess_transcript_with_snippets(&spec.text, &live_dict, &live_snippets, opts);
+    let snippet_count = live_snippets.pattern_count();
     Ok(PostprocessCliReport {
         text: output.text,
         cleanup_opt_in: opts.cleanup_opt_in,
         target_is_ai_app: opts.target_is_ai_app,
         cleanup_applied: output.cleanup_applied,
         active_rules: live_dict.rule_count(),
+        active_snippets: (snippets_explicit || snippet_count > 0).then_some(snippet_count),
     })
 }
 
@@ -1505,11 +1531,18 @@ fn format_postprocess_json(report: &PostprocessCliReport) -> String {
         target_is_ai_app,
         cleanup_applied,
         active_rules,
+        active_snippets,
     } = report;
-    format!(
-        "{{\"text\":\"{}\",\"cleanup_opt_in\":{cleanup_opt_in},\"target_is_ai_app\":{target_is_ai_app},\"cleanup_applied\":{cleanup_applied},\"active_rules\":{active_rules}}}",
-        escape_json(text)
-    )
+    match active_snippets {
+        Some(count) => format!(
+            "{{\"text\":\"{}\",\"cleanup_opt_in\":{cleanup_opt_in},\"target_is_ai_app\":{target_is_ai_app},\"cleanup_applied\":{cleanup_applied},\"active_rules\":{active_rules},\"active_snippets\":{count}}}",
+            escape_json(text)
+        ),
+        None => format!(
+            "{{\"text\":\"{}\",\"cleanup_opt_in\":{cleanup_opt_in},\"target_is_ai_app\":{target_is_ai_app},\"cleanup_applied\":{cleanup_applied},\"active_rules\":{active_rules}}}",
+            escape_json(text)
+        ),
+    }
 }
 
 fn run_list_words(dict_path: Option<&Path>) -> io::Result<DictionaryStore> {

@@ -51,6 +51,7 @@
 //!   and prints the resulting transcript and flags as compact JSON.
 
 mod cli;
+mod cli_snippets;
 
 use std::env;
 use std::fs;
