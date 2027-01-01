@@ -1261,3 +1261,47 @@ fn android_dictionary_bridge_search_entries_json_parity_and_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_snippets_bridge_search_snippets_json_parity() {
+    let dir = temp_dir("android_snippets_search");
+    let snip_path = dir.join("snippets.json");
+    let mut bridge = pellin_android_ffi::snippets_bridge::AndroidSnippetsBridge::open(&snip_path)
+        .expect("open bridge");
+
+    assert_eq!(bridge.search_snippets_json("", None, None).unwrap(), "[]");
+    assert!(!snip_path.exists());
+
+    let e1 = bridge
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add e1");
+    let e2 = bridge
+        .add_snippet("secret note", "hidden vault")
+        .expect("add e2");
+    bridge.set_enabled(&e2, false).expect("disable e2");
+    assert!(!e1.is_empty());
+
+    let enabled_json = bridge
+        .search_snippets_json("  CALENDLY ", Some(true), None)
+        .expect("search enabled");
+    assert!(
+        enabled_json.contains("\"trigger\":\"my calendly\""),
+        "got {enabled_json}"
+    );
+    assert!(!enabled_json.contains("secret note"), "got {enabled_json}");
+
+    let disabled_json = bridge
+        .search_snippets_json("VAULT", Some(false), Some(1))
+        .expect("search disabled");
+    assert!(
+        disabled_json.contains("\"trigger\":\"secret note\""),
+        "got {disabled_json}"
+    );
+
+    assert_eq!(
+        bridge.search_snippets_json("", None, Some(0)).unwrap(),
+        "[]"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

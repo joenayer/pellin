@@ -493,6 +493,18 @@ impl SnippetsModel {
         self.store.entries()
     }
 
+    /// Pure read-only offline search and filter across stored snippets.
+    /// Never mutates disk or `LiveSnippets`.
+    #[must_use]
+    pub fn search_snippets(
+        &self,
+        query: &str,
+        enabled: Option<bool>,
+        limit: Option<usize>,
+    ) -> Vec<&SnippetEntry> {
+        self.store.search_snippets(query, enabled, limit)
+    }
+
     /// Number of compiled enabled snippet triggers currently live in `LiveSnippets`.
     pub fn active_pattern_count(&self) -> usize {
         self.live.pattern_count()

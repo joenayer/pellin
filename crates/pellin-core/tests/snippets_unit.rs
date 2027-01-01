@@ -332,3 +332,57 @@ fn import_and_export_snippets_txt_roundtrip_multiline_dedup_and_disabled() {
     assert_eq!(reloaded.entries()[1].expansion, "Best,\nJoel\t(Pellin)");
     assert_eq!(reloaded.entries()[2].expansion, r"C:\Users\joel");
 }
+
+#[test]
+fn search_snippets_filters_by_query_unicode_enabled_and_limit() {
+    let mut store = SnippetStore::new();
+    assert!(store.search_snippets("cal", None, None).is_empty());
+
+    let e1 = store
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add e1");
+    let e2 = store
+        .add_snippet("café order", "Oat latte with extra espresso")
+        .expect("add e2");
+    let e3 = store
+        .add_snippet("secret note", "hidden vault expansion")
+        .expect("add e3");
+    assert!(store.set_enabled(&e3.id, false));
+
+    // Empty / whitespace-only query returns all entries in insertion order
+    assert_eq!(store.search_snippets("", None, None).len(), 3);
+    assert_eq!(store.search_snippets("   \t ", None, None).len(), 3);
+
+    // Trimmed case-insensitive match over trigger, expansion, and id (including Unicode)
+    let by_trigger = store.search_snippets("  CALENDLY  ", None, None);
+    assert_eq!(by_trigger.len(), 1);
+    assert_eq!(by_trigger[0].id, e1.id);
+
+    let by_unicode = store.search_snippets("CAFÉ", Some(true), None);
+    assert_eq!(by_unicode.len(), 1);
+    assert_eq!(by_unicode[0].id, e2.id);
+
+    let by_expansion = store.search_snippets("ESPRESSO", Some(true), None);
+    assert_eq!(by_expansion.len(), 1);
+    assert_eq!(by_expansion[0].id, e2.id);
+
+    let by_id = store.search_snippets(&e1.id.to_uppercase(), None, None);
+    assert_eq!(by_id.len(), 1);
+    assert_eq!(by_id[0].id, e1.id);
+
+    // Enabled / disabled filter
+    let enabled_only = store.search_snippets("", Some(true), None);
+    assert_eq!(enabled_only.len(), 2);
+    assert!(enabled_only.iter().all(|e| e.enabled));
+
+    let disabled_only = store.search_snippets("vault", Some(false), None);
+    assert_eq!(disabled_only.len(), 1);
+    assert_eq!(disabled_only[0].id, e3.id);
+    assert!(store.search_snippets("vault", Some(true), None).is_empty());
+
+    // Limit handling (Some(0) => empty, Some(1) => first match)
+    assert!(store.search_snippets("", None, Some(0)).is_empty());
+    let limited = store.search_snippets("", Some(true), Some(1));
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0].id, e1.id);
+}

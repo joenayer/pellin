@@ -1174,3 +1174,38 @@ fn my_words_model_search_entries_is_read_only_and_filters_accurately() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn snippets_model_search_snippets_is_read_only_and_filters_accurately() {
+    let dir = unique_temp_dir("snippets_model_search");
+    let snip_path = dir.join("snippets.json");
+    let live = std::sync::Arc::new(pellin_core::snippets::LiveSnippets::empty());
+    let mut model =
+        pellin_ui::sheets::SnippetsModel::load_or_new(&snip_path, live).expect("load_or_new");
+
+    // Read-only search on empty store does not create snippets.json
+    assert!(model.search_snippets("cal", None, None).is_empty());
+    assert!(!snip_path.exists());
+
+    model
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add enabled");
+    model
+        .add_snippet_with_enabled("secret note", "hidden vault", false)
+        .expect("add disabled");
+    assert_eq!(model.active_pattern_count(), 1);
+
+    let enabled = model.search_snippets("  CALENDLY ", Some(true), None);
+    assert_eq!(enabled.len(), 1);
+    assert_eq!(enabled[0].trigger, "my calendly");
+
+    let disabled = model.search_snippets("vault", Some(false), None);
+    assert_eq!(disabled.len(), 1);
+    assert_eq!(disabled[0].trigger, "secret note");
+
+    assert!(model.search_snippets("", None, Some(0)).is_empty());
+    assert_eq!(model.search_snippets("", None, Some(1)).len(), 1);
+    assert_eq!(model.active_pattern_count(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
