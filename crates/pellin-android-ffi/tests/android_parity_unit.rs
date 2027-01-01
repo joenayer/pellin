@@ -769,6 +769,12 @@ fn android_dictionary_bridge_list_toggle_and_remove_parity() {
     assert_eq!(reopened.active_count(), 1);
     assert_eq!(reopened.active_rule_count(), 0);
     assert_eq!(reopened.apply_text("open veeqo"), "open veeqo");
+    let reopened_entries: Vec<serde_json::Value> =
+        serde_json::from_str(&reopened.list_entries_json().expect("reopened list json"))
+            .expect("parse reopened entries json");
+    assert_eq!(reopened_entries[1]["id"], staged_id);
+    assert_eq!(reopened_entries[1]["status"], "staged");
+    assert_eq!(reopened_entries[1]["enabled"], false);
 
     // Re-enable active entry -> hot-reloads live dictionary immediately.
     reopened
@@ -776,6 +782,14 @@ fn android_dictionary_bridge_list_toggle_and_remove_parity() {
         .expect("re-enable active");
     assert_eq!(reopened.active_rule_count(), 1);
     assert_eq!(reopened.apply_text("open veeqo"), "open Veeqo");
+
+    // Re-enable staged entry -> stays Staged and never activates in live dictionary.
+    reopened
+        .set_entry_enabled(&staged_id, true)
+        .expect("re-enable staged");
+    assert_eq!(reopened.staged_count(), 1);
+    assert_eq!(reopened.active_rule_count(), 1);
+    assert_eq!(reopened.apply_text("open kling"), "open kling");
 
     // Missing IDs return NotFound cleanly.
     let err_toggle = reopened

@@ -309,15 +309,13 @@ impl MyWordsModel {
         self.store.export_corrections_txt()
     }
 
-    /// Pre-compiles the dictionary before touching disk so build failures cannot diverge
-    /// disk state from in-memory or live state.
+    /// Pre-compiles the dictionary before touching disk and swaps the live automaton
+    /// infallibly after the atomic write so disk, in-memory, and live state never diverge.
     fn commit_active_change(&mut self, next: DictionaryStore) -> io::Result<()> {
-        CompiledDictionary::compile(next.entries())
+        let compiled = CompiledDictionary::compile(next.entries())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         next.save_atomic_json(&self.store_path)?;
-        self.live
-            .try_reload(&next)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        self.live.swap_compiled(compiled);
         self.store = next;
         Ok(())
     }

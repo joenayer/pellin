@@ -736,13 +736,15 @@ fn my_words_set_entry_enabled_toggles_active_and_staged_entries_atomically() {
     assert!(!model.staged_entries()[0].enabled);
     assert_eq!(model.active_rule_count(), 0);
 
-    // Reload from disk verifies persistence.
+    // Reload from disk verifies persistence of both disabled states.
     let reloaded_live =
         Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty live"));
     let mut reloaded =
         MyWordsModel::load_or_new(&dict_path, Arc::clone(&reloaded_live)).expect("reload");
     assert_eq!(reloaded.active_rule_count(), 0);
     assert_eq!(reloaded_live.apply("open veeqo"), "open veeqo");
+    assert_eq!(reloaded.staged_entries().len(), 1);
+    assert!(!reloaded.staged_entries()[0].enabled);
 
     // Re-enable active entry -> hot-reloads immediately.
     reloaded
@@ -750,6 +752,15 @@ fn my_words_set_entry_enabled_toggles_active_and_staged_entries_atomically() {
         .expect("re-enable active");
     assert_eq!(reloaded.active_rule_count(), 1);
     assert_eq!(reloaded_live.apply("open veeqo"), "open Veeqo");
+
+    // Re-enable staged entry -> stays Staged without activating in live dictionary.
+    reloaded
+        .set_entry_enabled(&staged_id, true)
+        .expect("re-enable staged");
+    assert_eq!(reloaded.staged_entries().len(), 1);
+    assert!(reloaded.staged_entries()[0].enabled);
+    assert_eq!(reloaded.active_rule_count(), 1);
+    assert_eq!(reloaded_live.apply("open kling"), "open kling");
 
     // Unknown ID returns NotFound.
     let err = reloaded
