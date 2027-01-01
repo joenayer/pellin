@@ -177,6 +177,13 @@ impl DictionaryStore {
     /// (ADR-003 sovereignty). Returns the IDs of newly staged entries.
     pub fn stage_suggestions_from_edit(&mut self, dictated: &str, edited: &str) -> Vec<String> {
         let suggestions = suggest_candidates_from_edit(dictated, edited);
+        self.stage_suggestions(suggestions)
+    }
+
+    /// Stages pre-extracted [`EditSuggestion`] candidates as `EntryStatus::Staged`
+    /// with `EntrySource::Suggested`, deduplicating case-insensitively against
+    /// existing `Active` and `Staged` entries.
+    pub fn stage_suggestions(&mut self, suggestions: Vec<EditSuggestion>) -> Vec<String> {
         if suggestions.is_empty() {
             return Vec::new();
         }
@@ -763,6 +770,7 @@ pub fn suggest_candidates_from_edit(dictated: &str, edited: &str) -> Vec<EditSug
             j += 1;
         }
     }
+    let has_anchor = !anchors.is_empty();
     anchors.push((n, m));
 
     let mut out = Vec::new();
@@ -772,8 +780,10 @@ pub fn suggest_candidates_from_edit(dictated: &str, edited: &str) -> Vec<EditSug
     for (anchor_i, anchor_j) in anchors {
         let orig_span = &orig[prev_i..anchor_i];
         let edit_span = &edit[prev_j..anchor_j];
+        let zero_anchor_multi_rewrite = !has_anchor && orig_span.len() >= 2 && edit_span.len() >= 2;
         if !orig_span.is_empty()
             && !edit_span.is_empty()
+            && !zero_anchor_multi_rewrite
             && orig_span.len() <= MAX_EDIT_HUNK_TOKENS
             && edit_span.len() <= MAX_EDIT_HUNK_TOKENS
         {
@@ -808,7 +818,7 @@ fn trim_edge_punct(token: &str) -> &str {
 }
 
 fn is_numeric_only(s: &str) -> bool {
-    s.chars().any(|c| c.is_ascii_digit()) && !s.chars().any(char::is_alphabetic)
+    s.chars().any(char::is_numeric) && !s.chars().any(char::is_alphabetic)
 }
 
 #[cfg(test)]

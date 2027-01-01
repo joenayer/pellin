@@ -152,8 +152,12 @@ impl AndroidDictionaryBridge {
     /// Standing invariant (ADR-003): never mutates `LiveDictionary` or activates rules.
     /// Returns a JSON array of newly staged entry IDs for Android UI badge updates.
     pub fn record_user_edit_json(&mut self, dictated: &str, edited: &str) -> io::Result<String> {
+        let suggestions = pellin_core::dictionary::suggest_candidates_from_edit(dictated, edited);
+        if suggestions.is_empty() {
+            return Ok("[]".to_string());
+        }
         let mut next = self.store.clone();
-        let ids = next.stage_suggestions_from_edit(dictated, edited);
+        let ids = next.stage_suggestions(suggestions);
         if !ids.is_empty() {
             next.save_atomic_json(&self.path)?;
             self.store = next;

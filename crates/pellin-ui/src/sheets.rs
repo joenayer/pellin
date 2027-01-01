@@ -301,8 +301,12 @@ impl MyWordsModel {
     ///
     /// Standing invariant (ADR-003): never mutates `LiveDictionary` or activates rules.
     pub fn record_user_edit(&mut self, dictated: &str, edited: &str) -> io::Result<Vec<String>> {
+        let suggestions = pellin_core::dictionary::suggest_candidates_from_edit(dictated, edited);
+        if suggestions.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut next = self.store.clone();
-        let ids = next.stage_suggestions_from_edit(dictated, edited);
+        let ids = next.stage_suggestions(suggestions);
         if ids.is_empty() {
             return Ok(ids);
         }

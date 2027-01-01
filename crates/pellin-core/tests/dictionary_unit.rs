@@ -395,7 +395,16 @@ fn suggest_candidates_from_edit_extracts_bounded_replacements_and_filters_noise(
     assert!(suggest_candidates_from_edit("please open pellin now", "open pellin").is_empty());
     assert!(suggest_candidates_from_edit("I want five dollars", "I want 5 dollars").is_empty());
     assert!(suggest_candidates_from_edit("order 12 items", "order twelve items").is_empty());
+    assert!(suggest_candidates_from_edit("order ١٢ items", "order twelve items").is_empty());
     assert!(suggest_candidates_from_edit("a test", "I test").is_empty());
+    assert!(suggest_candidates_from_edit("i went home", "she stayed out").is_empty());
+    assert_eq!(
+        suggest_candidates_from_edit("eleven labs", "ElevenLabs"),
+        vec![EditSuggestion {
+            spoken: "eleven labs".to_string(),
+            written: "ElevenLabs".to_string(),
+        }]
+    );
     assert!(suggest_candidates_from_edit(
         "the quick brown fox jumps over the lazy dog",
         "completely unrelated new paragraph with many changed words"
