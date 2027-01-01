@@ -3484,3 +3484,96 @@ fn cli_import_and_export_snippets_txt_roundtrip_and_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_update_settings_and_postprocess_custom_verbatim_apps_parity() {
+    let dir = unique_temp_dir("cli_verbatim_apps");
+    let settings_path = dir.join("settings.json");
+    let dict_path = dir.join("dict.json");
+    let snip_path = dir.join("snippets.json");
+    std::fs::write(&dict_path, r#"{"schema_version":1,"entries":[]}"#).expect("seed dict");
+
+    // 1. Add custom verbatim app + enable cleanup atomically
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--update-settings", "--settings"])
+        .arg(&settings_path)
+        .args([
+            "--cleanup",
+            "true",
+            "--add-verbatim-app",
+            "WezTerm.exe",
+            "--add-verbatim-app=com.termux",
+        ])
+        .output()
+        .expect("run --update-settings add verbatim app");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let updated_json = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        updated_json.contains(r#""verbatim_apps":["wezterm","com.termux"]"#),
+        "got {updated_json}"
+    );
+
+    // 2. --postprocess into custom verbatim app blocks cleanup (verbatim-locked)
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--postprocess", "um ship ship now", "--settings"])
+        .arg(&settings_path)
+        .arg("--dictionary")
+        .arg(&dict_path)
+        .arg("--app-id")
+        .arg("wezterm")
+        .env("PELLIN_SNIPPETS_PATH", &snip_path)
+        .output()
+        .expect("run --postprocess custom verbatim app");
+    assert!(out.status.success());
+    let pp_locked = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        pp_locked.contains(r#""text":"um ship ship now""#)
+            && pp_locked.contains(r#""target_is_ai_app":true"#)
+            && pp_locked.contains(r#""cleanup_applied":false"#),
+        "got {pp_locked}"
+    );
+
+    // 3. Remove custom verbatim app and verify cleanup resumes for wezterm
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--update-settings", "--settings"])
+        .arg(&settings_path)
+        .args(["--remove-verbatim-app", "wezterm"])
+        .output()
+        .expect("run --update-settings remove verbatim app");
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains(r#""verbatim_apps":["com.termux"]"#));
+
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--postprocess", "um ship ship now", "--settings"])
+        .arg(&settings_path)
+        .arg("--dictionary")
+        .arg(&dict_path)
+        .arg("--app-id")
+        .arg("wezterm")
+        .env("PELLIN_SNIPPETS_PATH", &snip_path)
+        .output()
+        .expect("run --postprocess unlocked");
+    assert!(out.status.success());
+    let pp_unlocked = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        pp_unlocked.contains(r#""text":"Ship now.""#)
+            && pp_unlocked.contains(r#""target_is_ai_app":false"#)
+            && pp_unlocked.contains(r#""cleanup_applied":true"#),
+        "got {pp_unlocked}"
+    );
+
+    // 4. Reject invalid empty verbatim app ID
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--update-settings", "--settings"])
+        .arg(&settings_path)
+        .args(["--add-verbatim-app", "   "])
+        .output()
+        .expect("run --update-settings invalid verbatim app");
+    assert!(!out.status.success());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

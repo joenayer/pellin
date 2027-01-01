@@ -122,6 +122,71 @@ pub fn classify_target_app(ctx: &TargetAppContext) -> TargetAppClass {
     }
 }
 
+/// Maximum number of user-configured custom verbatim-locked app tokens.
+pub const MAX_VERBATIM_APPS: usize = 256;
+
+/// Maximum UTF-8 byte length of a single custom verbatim-locked app token.
+pub const MAX_APP_ID_TOKEN_BYTES: usize = 128;
+
+/// Normalizes an application identifier (Windows `.exe` path, Linux `app_id`/`.desktop`,
+/// macOS `.app`, or Android `packageName`) into a canonical lowercase token.
+///
+/// Returns `None` when the input is blank, contains control characters, or exceeds
+/// [`MAX_APP_ID_TOKEN_BYTES`].
+#[must_use]
+pub fn normalize_app_id_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    let basename = lowered
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(lowered.as_str());
+    let stem = basename
+        .strip_suffix(".exe")
+        .or_else(|| basename.strip_suffix(".desktop"))
+        .or_else(|| basename.strip_suffix(".app"))
+        .unwrap_or(basename);
+    (!stem.is_empty() && stem.len() <= MAX_APP_ID_TOKEN_BYTES).then(|| stem.to_string())
+}
+
+/// Normalizes, deduplicates (preserving first-seen order), and bounds a list of
+/// user-configured verbatim-locked application identifiers to [`MAX_VERBATIM_APPS`].
+#[must_use]
+pub fn normalize_verbatim_apps(apps: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in apps {
+        if out.len() >= MAX_VERBATIM_APPS {
+            break;
+        }
+        if let Some(token) = normalize_app_id_token(raw) {
+            if !out.contains(&token) {
+                out.push(token);
+            }
+        }
+    }
+    out
+}
+
+/// Returns `true` when `ctx` must receive zero automatic cleanup (verbatim-locked):
+/// either because it matches a built-in AI assistant (standing ADR-004 invariant)
+/// or because its `app_id` matches any user-configured entry in `custom_verbatim_apps`.
+#[must_use]
+pub fn is_verbatim_locked_app(ctx: &TargetAppContext, custom_verbatim_apps: &[String]) -> bool {
+    if is_ai_app(ctx) {
+        return true;
+    }
+    let Some(app_id) = ctx.app_id.as_deref().and_then(normalize_app_id_token) else {
+        return false;
+    };
+    custom_verbatim_apps
+        .iter()
+        .filter_map(|entry| normalize_app_id_token(entry))
+        .any(|entry| entry == app_id)
+}
+
 /// Returns `true` when `ctx` identifies an AI chat or coding assistant.
 #[must_use]
 pub fn is_ai_app(ctx: &TargetAppContext) -> bool {

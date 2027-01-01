@@ -14,6 +14,10 @@ use pellin_core::dictionary::{
     CompiledDictionary, DictionaryEntry, DictionaryStore, EntrySource, EntryStatus, LiveDictionary,
 };
 use pellin_core::snippets::{CompiledSnippets, LiveSnippets, SnippetEntry, SnippetStore};
+use pellin_core::target_app::{
+    is_verbatim_locked_app, normalize_app_id_token, normalize_verbatim_apps, TargetAppContext,
+    MAX_VERBATIM_APPS,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::vocab::{
@@ -549,6 +553,10 @@ pub struct SettingsModel {
     /// Bounded take retention policy (`Delivered`/`Failed` caps); defaults to `TakeRetentionPolicy::default()`.
     #[serde(default)]
     pub retention: TakeRetentionPolicy,
+    /// User-configured app IDs / executable stems / Android packages that always stay verbatim-locked
+    /// (zero automatic cleanup), in addition to ADR-004's non-negotiable built-in AI assistant block.
+    #[serde(default)]
+    pub verbatim_apps: Vec<String>,
     /// Verbatim first, always (non-negotiable ADR-004 invariant).
     #[serde(skip, default = "default_true")]
     verbatim_first: bool,
@@ -569,6 +577,7 @@ impl Default for SettingsModel {
             engine: AsrEngineChoice::ParakeetV2,
             cleanup_opt_in: false,
             retention: TakeRetentionPolicy::default(),
+            verbatim_apps: Vec::new(),
             verbatim_first: true,
             attached_numbers_only: true,
         }
@@ -604,6 +613,41 @@ impl SettingsModel {
 
     pub fn set_retention(&mut self, retention: TakeRetentionPolicy) {
         self.retention = retention;
+    }
+
+    /// Adds a custom verbatim-locked application identifier (normalized and bounded to
+    /// `MAX_VERBATIM_APPS`). Returns `true` if newly added.
+    pub fn add_verbatim_app(&mut self, app_id: &str) -> bool {
+        let Some(token) = normalize_app_id_token(app_id) else {
+            return false;
+        };
+        if self.verbatim_apps.len() >= MAX_VERBATIM_APPS || self.verbatim_apps.contains(&token) {
+            return false;
+        }
+        self.verbatim_apps.push(token);
+        true
+    }
+
+    /// Removes a custom verbatim-locked application identifier. Returns `true` if removed.
+    pub fn remove_verbatim_app(&mut self, app_id: &str) -> bool {
+        let Some(token) = normalize_app_id_token(app_id) else {
+            return false;
+        };
+        let before = self.verbatim_apps.len();
+        self.verbatim_apps.retain(|entry| entry != &token);
+        self.verbatim_apps.len() < before
+    }
+
+    /// Returns `true` when `target` is verbatim-locked (built-in AI assistant or user-configured).
+    #[must_use]
+    pub fn is_verbatim_locked(&self, target: &TargetAppContext) -> bool {
+        is_verbatim_locked_app(target, &self.verbatim_apps)
+    }
+
+    /// Returns whether optional cleanup should run for `target` (ADR-004 + custom verbatim apps).
+    #[must_use]
+    pub fn effective_cleanup_for_target(&self, target: &TargetAppContext) -> bool {
+        self.effective_cleanup(self.is_verbatim_locked(target))
     }
 
     /// Returns whether optional cleanup should run for the active target app.
@@ -676,6 +720,7 @@ impl SettingsModel {
         if self.hands_free_chord.is_empty() {
             self.hands_free_chord = defaults.hands_free_chord;
         }
+        self.verbatim_apps = normalize_verbatim_apps(&self.verbatim_apps);
         self.verbatim_first = true;
         self.attached_numbers_only = true;
     }

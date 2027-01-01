@@ -19,7 +19,7 @@
 use crate::cleanup::{clean, CleanupSettings};
 use crate::dictionary::LiveDictionary;
 use crate::snippets::LiveSnippets;
-use crate::target_app::{is_ai_app, TargetAppContext};
+use crate::target_app::{is_ai_app, is_verbatim_locked_app, TargetAppContext};
 
 /// Options controlling the shared deterministic post-decode pipeline (ADR-004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -39,6 +39,21 @@ impl PostprocessOptions {
         Self {
             cleanup_opt_in,
             target_is_ai_app: is_ai_app(target),
+        }
+    }
+
+    /// Builds post-processing options from user opt-in, a [`TargetAppContext`], and
+    /// user-configured custom verbatim-locked apps, preserving ADR-004's unconditional
+    /// built-in AI-app cleanup block.
+    #[must_use]
+    pub fn for_target_app_with_verbatim_apps(
+        cleanup_opt_in: bool,
+        target: &TargetAppContext,
+        custom_verbatim_apps: &[String],
+    ) -> Self {
+        Self {
+            cleanup_opt_in,
+            target_is_ai_app: is_verbatim_locked_app(target, custom_verbatim_apps),
         }
     }
 

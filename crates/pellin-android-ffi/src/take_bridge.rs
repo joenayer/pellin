@@ -206,7 +206,11 @@ impl AndroidTakeBridge {
         package_name: &str,
     ) -> io::Result<TakeRecord> {
         let target = TargetAppContext::android_package(package_name);
-        let opts = PostprocessOptions::for_target_app(settings.settings().cleanup_opt_in, &target);
+        let opts = PostprocessOptions::for_target_app_with_verbatim_apps(
+            settings.settings().cleanup_opt_in,
+            &target,
+            &settings.settings().verbatim_apps,
+        );
         self.complete_take_with_options(take_id, raw_text, dictionary, None, opts)
     }
 
@@ -224,7 +228,11 @@ impl AndroidTakeBridge {
         package_name: &str,
     ) -> io::Result<TakeRecord> {
         let target = TargetAppContext::android_package(package_name);
-        let opts = PostprocessOptions::for_target_app(settings.settings().cleanup_opt_in, &target);
+        let opts = PostprocessOptions::for_target_app_with_verbatim_apps(
+            settings.settings().cleanup_opt_in,
+            &target,
+            &settings.settings().verbatim_apps,
+        );
         self.complete_take_with_options(take_id, raw_text, dictionary, Some(snippets), opts)
     }
 

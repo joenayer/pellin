@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 
 use pellin_common::take_lifecycle::{read_bounded_json, write_atomic_json, TakeRetentionPolicy};
 use pellin_core::decode::Engine;
+use pellin_core::target_app::{
+    is_verbatim_locked_app, normalize_app_id_token, normalize_verbatim_apps, TargetAppContext,
+    MAX_VERBATIM_APPS,
+};
 use serde::{Deserialize, Serialize};
 
 /// Upper bound for persisted Android `settings.json` reads (64 KiB).
@@ -103,6 +107,9 @@ pub struct AndroidSettings {
     /// Bounded take retention policy (`Delivered`/`Failed` caps); defaults to `TakeRetentionPolicy::default()`.
     #[serde(default)]
     pub retention: TakeRetentionPolicy,
+    /// User-configured app package names / IDs that always stay verbatim-locked (zero cleanup).
+    #[serde(default)]
+    pub verbatim_apps: Vec<String>,
     /// Verbatim first, always (non-negotiable ADR-004 invariant).
     #[serde(skip, default = "default_true")]
     verbatim_first: bool,
@@ -121,6 +128,7 @@ impl Default for AndroidSettings {
             engine: AndroidEngineChoice::ParakeetV2,
             cleanup_opt_in: false,
             retention: TakeRetentionPolicy::default(),
+            verbatim_apps: Vec::new(),
             verbatim_first: true,
             attached_numbers_only: true,
         }
@@ -152,6 +160,7 @@ impl AndroidSettings {
     }
 
     fn normalize_invariants(&mut self) {
+        self.verbatim_apps = normalize_verbatim_apps(&self.verbatim_apps);
         self.verbatim_first = true;
         self.attached_numbers_only = true;
     }
@@ -164,6 +173,7 @@ struct AndroidSettingsExport {
     retention: TakeRetentionPolicy,
     verbatim_first: bool,
     attached_numbers_only: bool,
+    verbatim_apps: Vec<String>,
 }
 
 /// Transactional Android settings bridge backed by an atomic JSON file.
@@ -253,6 +263,57 @@ impl AndroidSettingsBridge {
         self.settings.effective_cleanup(target_is_ai_app)
     }
 
+    /// Adds a custom verbatim-locked Android package/app ID atomically if valid and not already present.
+    pub fn add_verbatim_app(&mut self, app_id: &str) -> io::Result<bool> {
+        let Some(token) = normalize_app_id_token(app_id) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid verbatim app id: {app_id:?}"),
+            ));
+        };
+        if self.settings.verbatim_apps.contains(&token) {
+            return Ok(false);
+        }
+        if self.settings.verbatim_apps.len() >= MAX_VERBATIM_APPS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("verbatim_apps limit reached (max {MAX_VERBATIM_APPS})"),
+            ));
+        }
+        let mut next = self.settings.clone();
+        next.verbatim_apps.push(token);
+        next.normalize_invariants();
+        write_atomic_json(&self.path, &next)?;
+        self.settings = next;
+        Ok(true)
+    }
+
+    /// Removes a custom verbatim-locked Android package/app ID atomically if present.
+    pub fn remove_verbatim_app(&mut self, app_id: &str) -> io::Result<bool> {
+        let Some(token) = normalize_app_id_token(app_id) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid verbatim app id: {app_id:?}"),
+            ));
+        };
+        if !self.settings.verbatim_apps.contains(&token) {
+            return Ok(false);
+        }
+        let mut next = self.settings.clone();
+        next.verbatim_apps.retain(|entry| entry != &token);
+        next.normalize_invariants();
+        write_atomic_json(&self.path, &next)?;
+        self.settings = next;
+        Ok(true)
+    }
+
+    /// Returns `true` when `package_name` is verbatim-locked (built-in AI app or user-configured).
+    #[must_use]
+    pub fn is_verbatim_locked_package(&self, package_name: &str) -> bool {
+        let target = TargetAppContext::android_package(package_name);
+        is_verbatim_locked_app(&target, &self.settings.verbatim_apps)
+    }
+
     /// Exports the current settings (including enforced ADR-004 flags) as JSON for Android UI.
     pub fn export_settings_json(&self) -> io::Result<String> {
         let dto = AndroidSettingsExport {
@@ -261,6 +322,7 @@ impl AndroidSettingsBridge {
             retention: self.settings.retention,
             verbatim_first: self.settings.verbatim_first(),
             attached_numbers_only: self.settings.attached_numbers_only(),
+            verbatim_apps: self.settings.verbatim_apps.clone(),
         };
         serde_json::to_string(&dto)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
