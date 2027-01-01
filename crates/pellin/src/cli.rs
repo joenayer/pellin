@@ -1,7 +1,7 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
-//! `--delete-take`, `--prune-takes`, `--show-settings`, `--list-words`, `--export-words`,
-//! `--import-words`, `--approve-word`, `--reject-word`, `--enable-word`, `--disable-word`,
-//! `--remove-word`).
+//! `--delete-take`, `--prune-takes`, `--show-settings`, `--update-settings`, `--list-words`,
+//! `--export-words`, `--import-words`, `--approve-word`, `--reject-word`, `--enable-word`,
+//! `--disable-word`, `--remove-word`).
 
 use std::env;
 use std::fs;
@@ -18,7 +18,7 @@ use pellin_core::dictionary::{
     CompiledDictionary, DictionaryEntry, DictionaryStore, EntrySource, EntryStatus,
     MAX_DICTIONARY_BYTES,
 };
-use pellin_ui::sheets::SettingsModel;
+use pellin_ui::sheets::{AsrEngineChoice, SettingsModel};
 
 /// Attempts to dispatch a non-worker CLI subcommand.
 ///
@@ -106,6 +106,20 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --show-settings failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--update-settings" => {
+            match parse_update_settings_cli_args(&args[1..])
+                .and_then(|(settings_path, update)| run_update_settings(&settings_path, update))
+                .and_then(|settings| {
+                    write_stdout(&format!("{}\n", format_settings_json(&settings)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --update-settings failed: {err}");
                     process::exit(1);
                 }
             }
@@ -797,6 +811,220 @@ fn format_word_review_json(id_field: &str, id: &str, total_entries: usize) -> St
         "{{\"{id_field}\":\"{}\",\"total_entries\":{total_entries}}}",
         escape_json(id)
     )
+}
+
+#[derive(Debug, Default)]
+struct SettingsUpdate {
+    engine: Option<AsrEngineChoice>,
+    cleanup_opt_in: Option<bool>,
+    max_delivered: Option<usize>,
+    max_failed: Option<usize>,
+    max_total_wav_bytes: Option<Option<u64>>,
+}
+
+impl SettingsUpdate {
+    fn is_empty(&self) -> bool {
+        self.engine.is_none()
+            && self.cleanup_opt_in.is_none()
+            && self.max_delivered.is_none()
+            && self.max_failed.is_none()
+            && self.max_total_wav_bytes.is_none()
+    }
+}
+
+fn assign_unique_value<T>(slot: &mut Option<T>, flag: &str, value: T) -> io::Result<()> {
+    if slot.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("duplicate `{flag}` flag"),
+        ));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+fn next_flag_value<'a>(args: &'a [String], i: usize, flag: &str) -> io::Result<&'a str> {
+    args.get(i + 1).map(String::as_str).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("missing value for `{flag}`"),
+        )
+    })
+}
+
+fn parse_engine_choice(val: &str) -> io::Result<AsrEngineChoice> {
+    match val {
+        "parakeet-v2" => Ok(AsrEngineChoice::ParakeetV2),
+        "cohere-2-nano" => Ok(AsrEngineChoice::CohereTranscribe2Nano),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "invalid value `{val}` for `--engine` (expected `parakeet-v2` or `cohere-2-nano`)"
+            ),
+        )),
+    }
+}
+
+fn parse_bool_flag(flag: &str, val: &str) -> io::Result<bool> {
+    match val {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid value `{val}` for `{flag}` (expected `true` or `false`)"),
+        )),
+    }
+}
+
+fn parse_usize_flag(flag: &str, val: &str) -> io::Result<usize> {
+    val.parse::<usize>().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid value `{val}` for `{flag}`"),
+        )
+    })
+}
+
+fn parse_opt_u64_flag(flag: &str, val: &str) -> io::Result<Option<u64>> {
+    if val == "none" {
+        return Ok(None);
+    }
+    val.parse::<u64>().map(Some).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid value `{val}` for `{flag}` (expected non-negative integer or `none`)"),
+        )
+    })
+}
+
+fn parse_update_settings_cli_args(args: &[String]) -> io::Result<(PathBuf, SettingsUpdate)> {
+    let mut settings_path: Option<PathBuf> = None;
+    let mut update = SettingsUpdate::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--settings" {
+            let val = next_flag_path(args, i, "--settings", "file")?;
+            assign_unique_path(&mut settings_path, "--settings", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--settings=") {
+            assign_unique_path(&mut settings_path, "--settings", val, "file")?;
+            i += 1;
+        } else if arg == "--engine" {
+            let val = next_flag_value(args, i, "--engine")?;
+            assign_unique_value(&mut update.engine, "--engine", parse_engine_choice(val)?)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--engine=") {
+            assign_unique_value(&mut update.engine, "--engine", parse_engine_choice(val)?)?;
+            i += 1;
+        } else if arg == "--cleanup" {
+            let val = next_flag_value(args, i, "--cleanup")?;
+            assign_unique_value(
+                &mut update.cleanup_opt_in,
+                "--cleanup",
+                parse_bool_flag("--cleanup", val)?,
+            )?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--cleanup=") {
+            assign_unique_value(
+                &mut update.cleanup_opt_in,
+                "--cleanup",
+                parse_bool_flag("--cleanup", val)?,
+            )?;
+            i += 1;
+        } else if arg == "--max-delivered" {
+            let val = next_flag_value(args, i, "--max-delivered")?;
+            assign_unique_value(
+                &mut update.max_delivered,
+                "--max-delivered",
+                parse_usize_flag("--max-delivered", val)?,
+            )?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--max-delivered=") {
+            assign_unique_value(
+                &mut update.max_delivered,
+                "--max-delivered",
+                parse_usize_flag("--max-delivered", val)?,
+            )?;
+            i += 1;
+        } else if arg == "--max-failed" {
+            let val = next_flag_value(args, i, "--max-failed")?;
+            assign_unique_value(
+                &mut update.max_failed,
+                "--max-failed",
+                parse_usize_flag("--max-failed", val)?,
+            )?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--max-failed=") {
+            assign_unique_value(
+                &mut update.max_failed,
+                "--max-failed",
+                parse_usize_flag("--max-failed", val)?,
+            )?;
+            i += 1;
+        } else if arg == "--max-wav-bytes" {
+            let val = next_flag_value(args, i, "--max-wav-bytes")?;
+            assign_unique_value(
+                &mut update.max_total_wav_bytes,
+                "--max-wav-bytes",
+                parse_opt_u64_flag("--max-wav-bytes", val)?,
+            )?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--max-wav-bytes=") {
+            assign_unique_value(
+                &mut update.max_total_wav_bytes,
+                "--max-wav-bytes",
+                parse_opt_u64_flag("--max-wav-bytes", val)?,
+            )?;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected argument `{arg}`"),
+            ));
+        }
+    }
+    if update.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--update-settings requires at least one setting flag (--engine, --cleanup, --max-delivered, --max-failed, or --max-wav-bytes)",
+        ));
+    }
+    Ok((settings_path.unwrap_or_else(default_settings_path), update))
+}
+
+fn run_update_settings(settings_path: &Path, update: SettingsUpdate) -> io::Result<SettingsModel> {
+    let mut settings = SettingsModel::load_or_default(settings_path)?;
+    if let Some(engine) = update.engine {
+        settings.set_engine(engine);
+    }
+    if let Some(cleanup) = update.cleanup_opt_in {
+        settings.set_cleanup_opt_in(cleanup);
+    }
+    let mut retention = settings.retention;
+    let mut retention_changed = false;
+    if let Some(max_delivered) = update.max_delivered {
+        retention.max_delivered = max_delivered;
+        retention_changed = true;
+    }
+    if let Some(max_failed) = update.max_failed {
+        retention.max_failed = max_failed;
+        retention_changed = true;
+    }
+    if let Some(max_total_wav_bytes) = update.max_total_wav_bytes {
+        retention.max_total_wav_bytes = max_total_wav_bytes;
+        retention_changed = true;
+    }
+    if retention_changed {
+        settings.set_retention(retention);
+    }
+    settings.save_atomic(settings_path)?;
+    Ok(settings)
 }
 
 fn run_list_words(dict_path: Option<&Path>) -> io::Result<DictionaryStore> {

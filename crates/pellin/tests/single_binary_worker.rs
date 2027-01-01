@@ -1993,3 +1993,253 @@ fn cli_enable_and_disable_word_toggles_entry_and_enforces_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_update_settings_persists_partial_updates_and_enforces_guards() {
+    let dir = unique_temp_dir("cli_update_settings");
+    let settings_path = dir.join("settings.json");
+    let missing_settings = dir.join("missing-settings.json");
+
+    // 1) Initial creation from defaults with all supported flags.
+    let out_create = std::process::Command::new(pellin_bin())
+        .args(["--update-settings", "--settings"])
+        .arg(&settings_path)
+        .args([
+            "--engine",
+            "cohere-2-nano",
+            "--cleanup",
+            "true",
+            "--max-delivered",
+            "12",
+            "--max-failed",
+            "3",
+            "--max-wav-bytes",
+            "1048576",
+        ])
+        .output()
+        .expect("run --update-settings create");
+    assert!(
+        out_create.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_create.stderr)
+    );
+    let created_json = String::from_utf8_lossy(&out_create.stdout)
+        .trim()
+        .to_string();
+    assert!(
+        created_json.contains(r#""engine":"cohere-2-nano""#)
+            && created_json.contains(r#""cleanup_opt_in":true"#)
+            && created_json.contains(
+                r#""retention":{"max_delivered":12,"max_failed":3,"max_total_wav_bytes":1048576}"#
+            )
+            && created_json.contains(r#""verbatim_first":true,"attached_numbers_only":true"#),
+        "unexpected create json: {created_json}"
+    );
+
+    // --show-settings agrees verbatim with --update-settings output.
+    let out_show = std::process::Command::new(pellin_bin())
+        .args(["--show-settings", "--settings"])
+        .arg(&settings_path)
+        .output()
+        .expect("run --show-settings");
+    assert!(out_show.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_show.stdout).trim(),
+        created_json
+    );
+
+    // 2) Partial update via `--flag=value` syntax preserves untouched fields and clears byte cap with `none`.
+    let out_partial = std::process::Command::new(pellin_bin())
+        .arg("--update-settings")
+        .arg(format!("--settings={}", settings_path.display()))
+        .args(["--cleanup=false", "--max-wav-bytes=none"])
+        .output()
+        .expect("run --update-settings partial");
+    assert!(
+        out_partial.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_partial.stderr)
+    );
+    let partial_json = String::from_utf8_lossy(&out_partial.stdout)
+        .trim()
+        .to_string();
+    assert!(
+        partial_json.contains(r#""engine":"cohere-2-nano""#)
+            && partial_json.contains(r#""cleanup_opt_in":false"#)
+            && partial_json.contains(
+                r#""retention":{"max_delivered":12,"max_failed":3,"max_total_wav_bytes":null}"#
+            )
+            && partial_json.contains(r#""verbatim_first":true,"attached_numbers_only":true"#),
+        "unexpected partial json: {partial_json}"
+    );
+
+    // 3) Guard cases: no-op, invalid values, duplicates, unknown/positional args, leading-dash, Unix symlinks.
+    let mut failing_cases: Vec<(Vec<std::ffi::OsString>, &str)> = vec![
+        (
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                missing_settings.as_os_str().to_os_string(),
+            ],
+            "at least one setting flag",
+        ),
+        (
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                missing_settings.as_os_str().to_os_string(),
+                "--engine".into(),
+                "whisper-large".into(),
+            ],
+            "invalid value `whisper-large` for `--engine`",
+        ),
+        (
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                missing_settings.as_os_str().to_os_string(),
+                "--cleanup".into(),
+                "yes".into(),
+            ],
+            "invalid value `yes` for `--cleanup`",
+        ),
+        (
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                missing_settings.as_os_str().to_os_string(),
+                "--max-delivered".into(),
+                "abc".into(),
+            ],
+            "invalid value `abc` for `--max-delivered`",
+        ),
+        (
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                missing_settings.as_os_str().to_os_string(),
+                "--max-failed".into(),
+                "-1".into(),
+            ],
+            "invalid value `-1` for `--max-failed`",
+        ),
+        (
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                missing_settings.as_os_str().to_os_string(),
+                "--max-wav-bytes".into(),
+                "unlimited".into(),
+            ],
+            "invalid value `unlimited` for `--max-wav-bytes`",
+        ),
+        (
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                missing_settings.as_os_str().to_os_string(),
+                "--engine".into(),
+                "parakeet-v2".into(),
+                "--engine=cohere-2-nano".into(),
+            ],
+            "duplicate `--engine` flag",
+        ),
+        (
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                missing_settings.as_os_str().to_os_string(),
+                "--cleanup".into(),
+                "true".into(),
+                "--cleanup=false".into(),
+            ],
+            "duplicate `--cleanup` flag",
+        ),
+        (
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                "--bogus".into(),
+                "--cleanup".into(),
+                "true".into(),
+            ],
+            "invalid value `--bogus` for `--settings`",
+        ),
+        (
+            vec![
+                "--update-settings".into(),
+                "--settings= --bogus".into(),
+                "--cleanup".into(),
+                "true".into(),
+            ],
+            "invalid value ` --bogus` for `--settings`",
+        ),
+        (
+            vec![
+                "--update-settings".into(),
+                "--cleanup".into(),
+                "true".into(),
+                "--unknown".into(),
+            ],
+            "unknown argument `--unknown`",
+        ),
+        (
+            vec![
+                "--update-settings".into(),
+                "--cleanup".into(),
+                "true".into(),
+                "extra".into(),
+            ],
+            "unexpected argument `extra`",
+        ),
+    ];
+    #[cfg(unix)]
+    {
+        let settings_link = dir.join("settings-link.json");
+        std::os::unix::fs::symlink(&settings_path, &settings_link).expect("settings symlink");
+        let dangling_link = dir.join("dangling-settings.json");
+        std::os::unix::fs::symlink(&missing_settings, &dangling_link).expect("dangling symlink");
+        failing_cases.push((
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                settings_link.as_os_str().to_os_string(),
+                "--cleanup".into(),
+                "true".into(),
+            ],
+            "must not be a symlink",
+        ));
+        failing_cases.push((
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                dangling_link.as_os_str().to_os_string(),
+                "--cleanup".into(),
+                "true".into(),
+            ],
+            "must not be a symlink",
+        ));
+    }
+    for (args, expected_err) in failing_cases {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("run failing --update-settings case");
+        assert!(
+            !out.status.success(),
+            "expected failure for args={args:?}, got stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected_err),
+            "expected stderr containing `{expected_err}` for args={args:?}, got stderr={stderr}"
+        );
+    }
+    assert!(
+        !missing_settings.exists(),
+        "failing --update-settings calls must not create missing settings file"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

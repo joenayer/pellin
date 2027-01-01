@@ -18,6 +18,9 @@
 //!   prints the resulting `PruneReport` as compact JSON.
 //! - `pellin --show-settings [--settings <PATH>]`: Prints the normalized
 //!   `SettingsModel` (with ADR-004 invariants enforced) as compact JSON.
+//! - `pellin --update-settings [--settings <PATH>] [--engine <parakeet-v2|cohere-2-nano>] [--cleanup <true|false>] [--max-delivered <N>] [--max-failed <N>] [--max-wav-bytes <N|none>]`:
+//!   Applies partial updates to `SettingsModel` (preserving ADR-004 invariants),
+//!   saves atomically, and prints the resulting settings as compact JSON.
 //! - `pellin --list-words [--dictionary <PATH>]`: Lists `My words` dictionary
 //!   entries (`Active` and `Staged`) as compact JSON.
 //! - `pellin --export-words [--dictionary <PATH>]`: Exports active `My words`
