@@ -185,6 +185,11 @@ impl MyWordsModel {
         Arc::clone(&self.live)
     }
 
+    /// Number of compiled `Active` + `enabled` rules currently live in `LiveDictionary`.
+    pub fn active_rule_count(&self) -> usize {
+        self.live.rule_count()
+    }
+
     pub fn active_entries(&self) -> Vec<&DictionaryEntry> {
         self.store
             .entries()
@@ -263,6 +268,19 @@ impl MyWordsModel {
         next.save_atomic_json(&self.store_path)?;
         self.store = next;
         Ok(())
+    }
+
+    /// Enables or disables any `Active` or `Staged` entry by ID without changing its
+    /// status, validates compilation, persists atomically, and hot-reloads `LiveDictionary`.
+    pub fn set_entry_enabled(&mut self, id: &str, enabled: bool) -> io::Result<()> {
+        let mut next = self.store.clone();
+        if !next.set_enabled(id, enabled) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("dictionary entry not found: {id}"),
+            ));
+        }
+        self.commit_active_change(next)
     }
 
     /// Removes an entry by ID, validates compilation, persists atomically, and hot-reloads.
