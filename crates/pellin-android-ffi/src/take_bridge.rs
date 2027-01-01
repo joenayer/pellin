@@ -15,13 +15,16 @@ pub use pellin_common::take_lifecycle::{
 };
 use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
 use pellin_core::decode::SAMPLE_RATE;
-use pellin_core::postprocess::{postprocess_transcript, PostprocessOptions};
+use pellin_core::postprocess::{
+    postprocess_transcript, postprocess_transcript_with_snippets, PostprocessOptions,
+};
 use pellin_core::target_app::TargetAppContext;
 use pellin_core::wav::encode_pcm16_mono_wav;
 use serde::Serialize;
 
 use crate::dictionary_bridge::AndroidDictionaryBridge;
 use crate::engine_bridge::AndroidSettingsBridge;
+use crate::snippets_bridge::AndroidSnippetsBridge;
 
 /// Maximum WAV payload accepted by the Android bridge (64 MiB).
 pub const MAX_WAV_BYTES: usize = 64 * 1024 * 1024;
@@ -168,6 +171,7 @@ impl AndroidTakeBridge {
             take_id,
             raw_text,
             dictionary,
+            None,
             PostprocessOptions::default(),
         )
     }
@@ -187,7 +191,7 @@ impl AndroidTakeBridge {
             cleanup_opt_in: settings.settings().cleanup_opt_in,
             target_is_ai_app,
         };
-        self.complete_take_with_options(take_id, raw_text, dictionary, opts)
+        self.complete_take_with_options(take_id, raw_text, dictionary, None, opts)
     }
 
     /// Runs the shared ADR-003 + ADR-004 post-decode pipeline using Android's active
@@ -203,7 +207,43 @@ impl AndroidTakeBridge {
     ) -> io::Result<TakeRecord> {
         let target = TargetAppContext::android_package(package_name);
         let opts = PostprocessOptions::for_target_app(settings.settings().cleanup_opt_in, &target);
-        self.complete_take_with_options(take_id, raw_text, dictionary, opts)
+        self.complete_take_with_options(take_id, raw_text, dictionary, None, opts)
+    }
+
+    /// Runs the shared ADR-003 + ADR-004 post-decode pipeline followed by single-pass
+    /// offline voice snippet expansion using Android's active `EditorInfo.packageName`.
+    ///
+    /// Explicit user snippets remain active even inside AI apps where automatic cleanup is blocked.
+    pub fn complete_take_with_snippets_for_android_package(
+        &self,
+        take_id: &str,
+        raw_text: &str,
+        dictionary: &AndroidDictionaryBridge,
+        snippets: &AndroidSnippetsBridge,
+        settings: &AndroidSettingsBridge,
+        package_name: &str,
+    ) -> io::Result<TakeRecord> {
+        let target = TargetAppContext::android_package(package_name);
+        let opts = PostprocessOptions::for_target_app(settings.settings().cleanup_opt_in, &target);
+        self.complete_take_with_options(take_id, raw_text, dictionary, Some(snippets), opts)
+    }
+
+    /// Runs the shared ADR-003 + ADR-004 post-decode pipeline followed by single-pass
+    /// offline voice snippet expansion using explicit `target_is_ai_app` classification.
+    pub fn complete_take_with_snippets_and_settings(
+        &self,
+        take_id: &str,
+        raw_text: &str,
+        dictionary: &AndroidDictionaryBridge,
+        snippets: &AndroidSnippetsBridge,
+        settings: &AndroidSettingsBridge,
+        target_is_ai_app: bool,
+    ) -> io::Result<TakeRecord> {
+        let opts = PostprocessOptions {
+            cleanup_opt_in: settings.settings().cleanup_opt_in,
+            target_is_ai_app,
+        };
+        self.complete_take_with_options(take_id, raw_text, dictionary, Some(snippets), opts)
     }
 
     fn complete_take_with_options(
@@ -211,6 +251,7 @@ impl AndroidTakeBridge {
         take_id: &str,
         raw_text: &str,
         dictionary: &AndroidDictionaryBridge,
+        snippets: Option<&AndroidSnippetsBridge>,
         opts: PostprocessOptions,
     ) -> io::Result<TakeRecord> {
         let _guard = self.lock_ops();
@@ -225,7 +266,18 @@ impl AndroidTakeBridge {
             ));
         }
 
-        let final_text = postprocess_transcript(raw_text, dictionary.live_dictionary(), opts).text;
+        let final_text = match snippets {
+            Some(s) => {
+                postprocess_transcript_with_snippets(
+                    raw_text,
+                    dictionary.live_dictionary(),
+                    s.live_snippets(),
+                    opts,
+                )
+                .text
+            }
+            None => postprocess_transcript(raw_text, dictionary.live_dictionary(), opts).text,
+        };
         if raw_text.trim().is_empty() || final_text.trim().is_empty() {
             if has_valid_riff_wav(&rec.wav_path) {
                 self.store.mark_orphaned(

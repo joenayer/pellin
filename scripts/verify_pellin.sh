@@ -65,8 +65,16 @@ for m in matches:
     assert 'deliver' not in m.group(1).lower(), f'Forbidden Deliver label in vocab.rs: {m.group(0)}'
 with open('crates/pellin-core/src/snippets.rs', encoding='utf-8') as fh:
     snip = fh.read()
-for token in ('MAX_SNIPPETS_BYTES', 'symlink_metadata', 'MatchKind::LeftmostLongest', 'ArcSwap'):
+for token in ('MAX_SNIPPETS_BYTES', 'symlink_metadata', 'MatchKind::LeftmostLongest', 'ArcSwap', 'swap_compiled'):
     assert token in snip, f'Missing required snippets invariant token: {token}'
+for path, tok in [
+    ('crates/pellin-ui/src/sheets.rs', 'SnippetsModel'),
+    ('crates/pellin-ui/src/sheets.rs', 'swap_compiled'),
+    ('crates/pellin-ui/src/pipeline.rs', 'postprocess_transcript_with_snippets'),
+    ('crates/pellin-android-ffi/src/snippets_bridge.rs', 'swap_compiled'),
+    ('crates/pellin-android-ffi/src/take_bridge.rs', 'postprocess_transcript_with_snippets'),
+]:
+    assert tok in open(path, encoding='utf-8').read(), f'Missing Slice 32 parity token {tok} in {path}'
 PY
 
 echo "ALL PELLIN GATES PASSED."

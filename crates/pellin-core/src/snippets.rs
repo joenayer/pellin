@@ -74,6 +74,20 @@ impl fmt::Display for SnippetError {
 
 impl std::error::Error for SnippetError {}
 
+impl From<SnippetError> for io::Error {
+    fn from(err: SnippetError) -> Self {
+        let kind = match err {
+            SnippetError::EmptyTrigger
+            | SnippetError::EmptyExpansion
+            | SnippetError::TriggerTooLong
+            | SnippetError::ExpansionTooLong => io::ErrorKind::InvalidInput,
+            SnippetError::DuplicateTrigger => io::ErrorKind::AlreadyExists,
+            SnippetError::NotFound => io::ErrorKind::NotFound,
+        };
+        io::Error::new(kind, err)
+    }
+}
+
 /// A single spoken-trigger to verbatim-expansion voice snippet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnippetEntry {
@@ -524,8 +538,16 @@ impl LiveSnippets {
     /// Atomically swaps in a freshly compiled snapshot from `store`.
     pub fn reload(&self, store: &SnippetStore) -> Result<(), BuildError> {
         let compiled = store.compile()?;
-        self.inner.store(Arc::new(compiled));
+        self.swap_compiled(compiled);
         Ok(())
+    }
+
+    /// Infallibly swaps in a pre-compiled [`CompiledSnippets`] snapshot.
+    ///
+    /// Intended for transactional callers that compile before atomic disk
+    /// persistence and swap only after disk commit succeeds.
+    pub fn swap_compiled(&self, compiled: CompiledSnippets) {
+        self.inner.store(Arc::new(compiled));
     }
 
     /// Returns the number of currently active snippet triggers.

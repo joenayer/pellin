@@ -822,3 +822,83 @@ fn my_words_record_user_edit_stages_atomically_without_activating() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn snippets_model_crud_persistence_hot_reload_and_security_guards() {
+    use pellin_core::snippets::LiveSnippets;
+    use pellin_ui::sheets::SnippetsModel;
+
+    let dir = unique_temp_dir("snippets_model");
+    let path = dir.join("snippets.json");
+    let live = Arc::new(LiveSnippets::empty());
+    let mut model = SnippetsModel::load_or_new(&path, Arc::clone(&live)).expect("init empty");
+    assert_eq!(model.active_pattern_count(), 0);
+    assert!(model.entries().is_empty());
+
+    // Add, update, toggle, and hot-reload
+    let first = model
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add calendly");
+    assert_eq!(model.active_pattern_count(), 1);
+    assert_eq!(
+        live.apply("book my calendly."),
+        "book https://cal.com/joel."
+    );
+
+    // Duplicate trigger rejected with AlreadyExists and leaves state untouched
+    let dup_err = model
+        .add_snippet("MY CALENDLY", "other")
+        .expect_err("duplicate trigger must fail");
+    assert_eq!(dup_err.kind(), std::io::ErrorKind::AlreadyExists);
+
+    // Empty trigger rejected with InvalidInput
+    let empty_err = model
+        .add_snippet("   ", "nonempty")
+        .expect_err("empty trigger must fail");
+    assert_eq!(empty_err.kind(), std::io::ErrorKind::InvalidInput);
+
+    model
+        .update_snippet(&first.id, "my calendly", "https://cal.com/pellin")
+        .expect("update calendly");
+    assert_eq!(
+        live.apply("book my calendly"),
+        "book https://cal.com/pellin"
+    );
+
+    // Disable & reload from disk
+    model
+        .set_enabled(&first.id, false)
+        .expect("disable snippet");
+    assert_eq!(model.active_pattern_count(), 0);
+    assert_eq!(live.apply("book my calendly"), "book my calendly");
+
+    let live2 = Arc::new(LiveSnippets::empty());
+    let mut reloaded = SnippetsModel::load_or_new(&path, Arc::clone(&live2)).expect("reload");
+    assert_eq!(reloaded.entries().len(), 1);
+    assert_eq!(reloaded.active_pattern_count(), 0);
+
+    reloaded
+        .set_enabled(&first.id, true)
+        .expect("re-enable snippet");
+    assert_eq!(reloaded.active_pattern_count(), 1);
+    assert_eq!(
+        live2.apply("book my calendly"),
+        "book https://cal.com/pellin"
+    );
+
+    // Remove & unknown ID NotFound
+    reloaded.remove_snippet(&first.id).expect("remove snippet");
+    assert_eq!(reloaded.active_pattern_count(), 0);
+    let missing_err = reloaded
+        .remove_snippet("missing-id")
+        .expect_err("missing id must fail");
+    assert_eq!(missing_err.kind(), std::io::ErrorKind::NotFound);
+
+    // Reject directory
+    let dir_err = SnippetsModel::load_or_new(&dir, Arc::new(LiveSnippets::empty()))
+        .err()
+        .expect("directory must fail");
+    assert_eq!(dir_err.kind(), std::io::ErrorKind::InvalidInput);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
