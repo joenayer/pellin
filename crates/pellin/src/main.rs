@@ -29,8 +29,11 @@
 //!   `My words` entry to `Active`, validates compilation, saves atomically, and
 //!   prints compact JSON.
 //! - `pellin --reject-word <ID> [--dictionary <PATH>]`: Removes a single `Staged`
-//!   `My words` entry (leaving `Active` entries untouched), saves atomically, and
-//!   prints compact JSON.
+//!   `My words` entry (leaving `Active` entries untouched), validates compilation,
+//!   saves atomically, and prints compact JSON.
+//! - `pellin --remove-word <ID> [--dictionary <PATH>]`: Removes any `My words`
+//!   entry (`Active` or `Staged`) by ID, validates compilation, saves atomically,
+//!   and prints compact JSON.
 
 mod cli;
 

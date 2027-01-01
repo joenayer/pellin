@@ -1102,6 +1102,14 @@ fn cli_rejects_duplicate_path_flags_and_exports_words_corrections_txt() {
             ],
             "pellin --export-words failed:",
         ),
+        (
+            vec![
+                "--list-words".into(),
+                "--dictionary".into(),
+                "--bogus".into(),
+            ],
+            "invalid value `--bogus` for `--dictionary`",
+        ),
     ];
     for (args, expected_err) in dup_cases {
         let out = std::process::Command::new(pellin_bin())
@@ -1281,6 +1289,15 @@ fn cli_import_words_imports_active_and_staged_and_enforces_guards() {
                 dict_path.as_os_str().to_os_string(),
             ],
             "duplicate `--dictionary` flag",
+        ),
+        (
+            vec![
+                "--import-words".into(),
+                corrections_active.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                "--staged".into(),
+            ],
+            "invalid value `--staged` for `--dictionary`",
         ),
         (
             vec![
@@ -1592,6 +1609,161 @@ fn cli_approve_and_reject_word_enforce_staged_sovereignty_and_guards() {
     assert!(
         !missing_dict.exists(),
         "--approve-word must not create missing dictionary file"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_remove_word_deletes_active_or_staged_entry_and_enforces_guards() {
+    let dir = unique_temp_dir("cli_remove_word");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict_path = dir.join("dictionary.json");
+    let missing_dict = dir.join("missing-dict.json");
+
+    let mut store = pellin_core::dictionary::DictionaryStore::new();
+    store.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "active-del".into(),
+        spoken: vec!["veeqo".into()],
+        written: "Veeqo".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: true,
+        status: pellin_core::dictionary::EntryStatus::Active,
+        source: pellin_core::dictionary::EntrySource::Manual,
+    });
+    store.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "staged-del".into(),
+        spoken: vec!["kling".into()],
+        written: "Kling".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: true,
+        status: pellin_core::dictionary::EntryStatus::Staged,
+        source: pellin_core::dictionary::EntrySource::Suggested,
+    });
+    store.save_atomic_json(&dict_path).unwrap();
+
+    // 1) Remove an Active entry (`<ID> --dictionary <PATH>`).
+    let out_active = std::process::Command::new(pellin_bin())
+        .args(["--remove-word", "active-del", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --remove-word active");
+    assert!(
+        out_active.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_active.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_active.stdout).trim(),
+        r#"{"removed_id":"active-del","total_entries":1}"#
+    );
+
+    // 2) Remove a Staged entry (`--dictionary=<PATH> <ID>`).
+    let out_staged = std::process::Command::new(pellin_bin())
+        .arg("--remove-word")
+        .arg(format!("--dictionary={}", dict_path.display()))
+        .arg("staged-del")
+        .output()
+        .expect("run --remove-word staged");
+    assert!(
+        out_staged.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_staged.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_staged.stdout).trim(),
+        r#"{"removed_id":"staged-del","total_entries":0}"#
+    );
+
+    // Verify dictionary is now empty via --list-words.
+    let out_list = std::process::Command::new(pellin_bin())
+        .args(["--list-words", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --list-words after remove");
+    assert!(out_list.status.success());
+    assert_eq!(String::from_utf8_lossy(&out_list.stdout).trim(), "[]");
+
+    // 3) Guard cases: missing entry, missing ID, missing dict, duplicate/invalid args, Unix live & dangling symlinks.
+    let mut failing_cases: Vec<(Vec<std::ffi::OsString>, &str)> = vec![
+        (
+            vec!["--remove-word".into()],
+            "missing word ID for `--remove-word`",
+        ),
+        (
+            vec![
+                "--remove-word".into(),
+                "active-del".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "no dictionary entry with id `active-del`",
+        ),
+        (
+            vec![
+                "--remove-word".into(),
+                "a".into(),
+                "--dictionary".into(),
+                "--bogus".into(),
+            ],
+            "invalid value `--bogus` for `--dictionary`",
+        ),
+        (
+            vec![
+                "--remove-word".into(),
+                "a".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "pellin --remove-word failed:",
+        ),
+    ];
+    #[cfg(unix)]
+    {
+        let dict_link = dir.join("dict-link.json");
+        std::os::unix::fs::symlink(&dict_path, &dict_link).expect("dict symlink");
+        let dangling_link = dir.join("dangling-link.json");
+        std::os::unix::fs::symlink(&missing_dict, &dangling_link).expect("dangling symlink");
+        failing_cases.push((
+            vec![
+                "--remove-word".into(),
+                "active-del".into(),
+                "--dictionary".into(),
+                dict_link.as_os_str().to_os_string(),
+            ],
+            "must not be a symlink",
+        ));
+        failing_cases.push((
+            vec![
+                "--remove-word".into(),
+                "active-del".into(),
+                "--dictionary".into(),
+                dangling_link.as_os_str().to_os_string(),
+            ],
+            "must not be a symlink",
+        ));
+    }
+    for (args, expected_err) in failing_cases {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("run failing --remove-word case");
+        assert!(
+            !out.status.success(),
+            "expected failure for args={args:?}, got stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected_err),
+            "expected stderr containing `{expected_err}` for args={args:?}, got stderr={stderr}"
+        );
+    }
+    assert!(
+        !missing_dict.exists(),
+        "--remove-word must not create missing dictionary file"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
