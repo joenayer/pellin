@@ -738,17 +738,31 @@ fn push_spoken_variant(spoken: &mut Vec<String>, raw: &str) -> io::Result<()> {
             "spoken variant must not be empty",
         ));
     }
-    if !spoken.iter().any(|existing| existing == trimmed) {
-        spoken.push(trimmed.to_string());
+    if trimmed.starts_with('-') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid value `{raw}` for `--spoken`"),
+        ));
     }
+    if trimmed.chars().any(char::is_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "spoken variant must not contain control characters",
+        ));
+    }
+    spoken.push(trimmed.to_string());
     Ok(())
 }
 
 fn parse_explicit_word_id(val: &str) -> io::Result<String> {
-    if val.is_empty() || val != val.trim() || val.starts_with('-') {
+    if val.is_empty()
+        || val != val.trim()
+        || val.starts_with('-')
+        || val.chars().any(char::is_control)
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "word ID must not be empty, start with `-`, or have surrounding whitespace",
+            "word ID must not be empty, start with `-`, or contain control characters or surrounding whitespace",
         ));
     }
     Ok(val.to_string())
@@ -813,6 +827,12 @@ fn parse_add_word_cli_args(args: &[String]) -> io::Result<AddWordArgs> {
                     "written word must not be empty",
                 ));
             }
+            if trimmed.chars().any(char::is_control) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "written word must not contain control characters",
+                ));
+            }
             written = Some(trimmed.to_string());
             i += 1;
         } else {
@@ -829,8 +849,21 @@ fn parse_add_word_cli_args(args: &[String]) -> io::Result<AddWordArgs> {
             "missing written word for `--add-word`",
         )
     })?;
-    if spoken.is_empty() {
-        spoken.push(written.clone());
+    let mut deduped_spoken: Vec<String> = Vec::with_capacity(spoken.len().max(1));
+    for variant in spoken {
+        let duplicate = if case_sensitive {
+            deduped_spoken.iter().any(|existing| existing == &variant)
+        } else {
+            deduped_spoken
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&variant))
+        };
+        if !duplicate {
+            deduped_spoken.push(variant);
+        }
+    }
+    if deduped_spoken.is_empty() {
+        deduped_spoken.push(written.clone());
     }
     let status = if staged {
         EntryStatus::Staged
@@ -839,7 +872,7 @@ fn parse_add_word_cli_args(args: &[String]) -> io::Result<AddWordArgs> {
     };
     Ok(AddWordArgs {
         written,
-        spoken,
+        spoken: deduped_spoken,
         id,
         dict_path: dict_path.unwrap_or_else(default_dictionary_path),
         status,
@@ -849,7 +882,7 @@ fn parse_add_word_cli_args(args: &[String]) -> io::Result<AddWordArgs> {
     })
 }
 
-fn next_unique_entry_id(entries: &[DictionaryEntry], written: &str) -> String {
+fn next_unique_entry_id(entries: &[DictionaryEntry], written: &str) -> io::Result<String> {
     let slug: String = written
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -861,9 +894,13 @@ fn next_unique_entry_id(entries: &[DictionaryEntry], written: &str) -> String {
     loop {
         let candidate = format!("{prefix}-{seq}");
         if !entries.iter().any(|entry| entry.id == candidate) {
-            return candidate;
+            return Ok(candidate);
         }
-        seq = seq.saturating_add(1);
+        seq = seq.checked_add(1).ok_or_else(|| {
+            io::Error::other(format!(
+                "exhausted dictionary entry IDs for prefix `{prefix}`"
+            ))
+        })?;
     }
 }
 
@@ -883,7 +920,7 @@ fn run_add_word(spec: AddWordArgs) -> io::Result<(DictionaryEntry, usize)> {
             }
             explicit_id
         }
-        None => next_unique_entry_id(store.entries(), &spec.written),
+        None => next_unique_entry_id(store.entries(), &spec.written)?,
     };
     let source = if spec.status == EntryStatus::Staged {
         EntrySource::Suggested

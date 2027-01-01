@@ -2374,6 +2374,23 @@ fn cli_add_word_creates_active_or_staged_entry_and_enforces_guards() {
         r#"{"added_id":"custom-kling","written":"Kling","status":"staged","enabled":false,"total_entries":3}"#
     );
 
+    // 3b) Non-ASCII/punctuation written word falls back to `entry-1` auto-ID, uses
+    // PELLIN_DICTIONARY_PATH when --dictionary is omitted, and deduplicates --spoken case-insensitively.
+    let out_env = std::process::Command::new(pellin_bin())
+        .env("PELLIN_DICTIONARY_PATH", &dict_path)
+        .args(["--add-word", "!!!", "--spoken", "bang", "--spoken", "BANG"])
+        .output()
+        .expect("run --add-word via PELLIN_DICTIONARY_PATH");
+    assert!(
+        out_env.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_env.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_env.stdout).trim(),
+        r#"{"added_id":"entry-1","written":"!!!","status":"active","enabled":true,"total_entries":4}"#
+    );
+
     // Verify stored fields via --list-words.
     let out_list = std::process::Command::new(pellin_bin())
         .args(["--list-words", "--dictionary"])
@@ -2389,6 +2406,10 @@ fn cli_add_word_creates_active_or_staged_entry_and_enforces_guards() {
     assert!(
         list_json.contains(r#""id":"custom-kling","spoken":["Kling"],"written":"Kling","case_sensitive":false,"whole_word":true,"enabled":false,"status":"staged","source":"suggested""#),
         "unexpected custom-kling entry: {list_json}"
+    );
+    assert!(
+        list_json.contains(r#""id":"entry-1","spoken":["bang"],"written":"!!!","case_sensitive":false,"whole_word":true,"enabled":true,"status":"active","source":"manual""#),
+        "unexpected entry-1 entry: {list_json}"
     );
 
     let before_bytes = std::fs::read(&dict_path).expect("read dict bytes");
@@ -2465,6 +2486,93 @@ fn cli_add_word_creates_active_or_staged_entry_and_enforces_guards() {
         (
             vec!["--add-word".into(), "Alpha".into(), "Extra".into()],
             "unexpected extra argument `Extra`",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--spoken".into(),
+                "--staged".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "invalid value `--staged` for `--spoken`",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--spoken= --staged".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "invalid value ` --staged` for `--spoken`",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Alpha\nBeta".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "written word must not contain control characters",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--spoken".into(),
+                "alpha\tbeta".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "spoken variant must not contain control characters",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--id".into(),
+                "bad\nid".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "word ID must not be empty, start with `-`, or contain control characters",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--id".into(),
+                " ".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "word ID must not be empty, start with `-`, or contain control characters",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--id".into(),
+                "--bad".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "word ID must not be empty, start with `-`, or contain control characters",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--id".into(),
+                "id-1".into(),
+                "--id".into(),
+                "id-2".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "duplicate `--id` flag",
         ),
     ];
     #[cfg(unix)]
