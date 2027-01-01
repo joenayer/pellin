@@ -1,6 +1,6 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--delete-take`, `--prune-takes`, `--show-settings`, `--list-words`, `--export-words`,
-//! `--import-words`, `--approve-word`, `--reject-word`).
+//! `--import-words`, `--approve-word`, `--reject-word`, `--remove-word`).
 
 use std::env;
 use std::fs;
@@ -174,6 +174,22 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
             }
             true
         }
+        "--remove-word" => {
+            match parse_word_id_cli_args(&args[1..], "--remove-word").and_then(|(id, dict_path)| {
+                let total = run_remove_word(&id, &dict_path)?;
+                write_stdout(&format!(
+                    "{}\n",
+                    format_word_review_json("removed_id", &id, total)
+                ))
+            }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --remove-word failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
         _ => false,
     }
 }
@@ -243,6 +259,22 @@ fn assign_unique_path(
     Ok(())
 }
 
+fn next_flag_path<'a>(args: &'a [String], i: usize, flag: &str, kind: &str) -> io::Result<&'a str> {
+    let val = args.get(i + 1).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{flag} requires a non-empty {kind} path"),
+        )
+    })?;
+    if val.starts_with('-') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid value `{val}` for `{flag}`"),
+        ));
+    }
+    Ok(val.as_str())
+}
+
 fn parse_single_path_flag(args: &[String], flag: &str) -> io::Result<Option<PathBuf>> {
     let prefix = format!("{flag}=");
     let mut path: Option<PathBuf> = None;
@@ -251,12 +283,7 @@ fn parse_single_path_flag(args: &[String], flag: &str) -> io::Result<Option<Path
     while i < args.len() {
         let arg = args[i].as_str();
         if arg == flag {
-            let val = args.get(i + 1).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("{flag} requires a non-empty file path"),
-                )
-            })?;
+            let val = next_flag_path(args, i, flag, "file")?;
             assign_unique_path(&mut path, flag, val, "file")?;
             i += 2;
         } else if let Some(val) = arg.strip_prefix(&prefix) {
@@ -284,12 +311,7 @@ fn parse_take_cli_args(
     while i < args.len() {
         let arg = args[i].as_str();
         if arg == "--takes-dir" {
-            let val = args.get(i + 1).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "--takes-dir requires a non-empty directory path",
-                )
-            })?;
+            let val = next_flag_path(args, i, "--takes-dir", "directory")?;
             assign_unique_path(&mut takes_dir, "--takes-dir", val, "directory")?;
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--takes-dir=") {
@@ -302,12 +324,7 @@ fn parse_take_cli_args(
                     "--settings is only supported with --prune-takes",
                 ));
             }
-            let val = args.get(i + 1).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "--settings requires a non-empty file path",
-                )
-            })?;
+            let val = next_flag_path(args, i, "--settings", "file")?;
             assign_unique_path(&mut settings_path, "--settings", val, "file")?;
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--settings=") {
@@ -339,12 +356,7 @@ fn parse_delete_take_cli_args(args: &[String]) -> io::Result<(String, PathBuf)> 
     while i < args.len() {
         let arg = args[i].as_str();
         if arg == "--takes-dir" {
-            let val = args.get(i + 1).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "--takes-dir requires a non-empty directory path",
-                )
-            })?;
+            let val = next_flag_path(args, i, "--takes-dir", "directory")?;
             assign_unique_path(&mut takes_dir, "--takes-dir", val, "directory")?;
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--takes-dir=") {
@@ -470,12 +482,7 @@ fn parse_import_words_cli_args(args: &[String]) -> io::Result<(PathBuf, PathBuf,
     while i < args.len() {
         let arg = args[i].as_str();
         if arg == "--dictionary" {
-            let val = args.get(i + 1).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "--dictionary requires a non-empty file path",
-                )
-            })?;
+            let val = next_flag_path(args, i, "--dictionary", "file")?;
             assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--dictionary=") {
@@ -632,18 +639,7 @@ fn parse_word_id_cli_args(args: &[String], cmd_name: &str) -> io::Result<(String
     while i < args.len() {
         let arg = args[i].as_str();
         if arg == "--dictionary" {
-            let Some(val) = args.get(i + 1) else {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "missing value for `--dictionary`",
-                ));
-            };
-            if val.trim().is_empty() || val.starts_with('-') {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("invalid value `{val}` for `--dictionary`"),
-                ));
-            }
+            let val = next_flag_path(args, i, "--dictionary", "file")?;
             assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--dictionary=") {
@@ -699,6 +695,20 @@ fn run_reject_word(id: &str, dict_path: &Path) -> io::Result<usize> {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("no staged dictionary entry with id `{id}`"),
+        ));
+    }
+    CompiledDictionary::compile(store.entries())
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    store.save_atomic_json(dict_path)?;
+    Ok(store.entries().len())
+}
+
+fn run_remove_word(id: &str, dict_path: &Path) -> io::Result<usize> {
+    let mut store = DictionaryStore::load_json(dict_path)?;
+    if !store.remove(id) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no dictionary entry with id `{id}`"),
         ));
     }
     CompiledDictionary::compile(store.entries())
