@@ -1358,3 +1358,241 @@ fn cli_import_words_imports_active_and_staged_and_enforces_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_approve_and_reject_word_enforce_staged_sovereignty_and_guards() {
+    let dir = unique_temp_dir("cli_word_review");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict_path = dir.join("dictionary.json");
+    let missing_dict = dir.join("missing-dict.json");
+
+    let mut store = pellin_core::dictionary::DictionaryStore::new();
+    store.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "active-1".into(),
+        spoken: vec!["veeqo".into()],
+        written: "Veeqo".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: true,
+        status: pellin_core::dictionary::EntryStatus::Active,
+        source: pellin_core::dictionary::EntrySource::Manual,
+    });
+    store.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "staged-approve".into(),
+        spoken: vec!["kling".into()],
+        written: "Kling".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: true,
+        status: pellin_core::dictionary::EntryStatus::Staged,
+        source: pellin_core::dictionary::EntrySource::Suggested,
+    });
+    store.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "staged-reject".into(),
+        spoken: vec!["bogus".into()],
+        written: "Bogus".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: true,
+        status: pellin_core::dictionary::EntryStatus::Staged,
+        source: pellin_core::dictionary::EntrySource::Suggested,
+    });
+    store.save_atomic_json(&dict_path).unwrap();
+
+    // 1) --approve-word promotes staged entry to Active and makes it appear in --export-words.
+    let out_approve = std::process::Command::new(pellin_bin())
+        .args(["--approve-word", "staged-approve", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --approve-word");
+    assert!(
+        out_approve.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_approve.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_approve.stdout).trim(),
+        r#"{"approved_id":"staged-approve","total_entries":3}"#
+    );
+
+    // 2) --reject-word removes staged entry (also supports --dictionary=<PATH> before <ID>).
+    let out_reject = std::process::Command::new(pellin_bin())
+        .arg("--reject-word")
+        .arg(format!("--dictionary={}", dict_path.display()))
+        .arg("staged-reject")
+        .output()
+        .expect("run --reject-word");
+    assert!(
+        out_reject.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_reject.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_reject.stdout).trim(),
+        r#"{"rejected_id":"staged-reject","total_entries":2}"#
+    );
+
+    // Verify exported active words contain Veeqo + Kling, and Bogus is gone from --list-words.
+    let out_export = std::process::Command::new(pellin_bin())
+        .args(["--export-words", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --export-words after review");
+    assert!(out_export.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out_export.stdout),
+        "veeqo -> Veeqo\nkling -> Kling\n"
+    );
+
+    let out_list = std::process::Command::new(pellin_bin())
+        .args(["--list-words", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --list-words after review");
+    assert!(out_list.status.success());
+    let list_stdout = String::from_utf8_lossy(&out_list.stdout);
+    assert!(!list_stdout.contains("staged-reject"));
+
+    // 3) Guard cases: active ID cannot be rejected or re-approved, missing ID, missing dict, untrimmed/dash/duplicate/unknown args, Unix symlinks.
+    let mut failing_cases: Vec<(Vec<std::ffi::OsString>, &str)> = vec![
+        (
+            vec!["--approve-word".into()],
+            "missing word ID for `--approve-word`",
+        ),
+        (
+            vec!["--reject-word".into()],
+            "missing word ID for `--reject-word`",
+        ),
+        (
+            vec![
+                "--approve-word".into(),
+                "active-1".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "no staged dictionary entry with id `active-1`",
+        ),
+        (
+            vec![
+                "--reject-word".into(),
+                "active-1".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "no staged dictionary entry with id `active-1`",
+        ),
+        (
+            vec![
+                "--approve-word".into(),
+                "staged-approve".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "no staged dictionary entry with id `staged-approve`",
+        ),
+        (
+            vec![
+                "--reject-word".into(),
+                "does-not-exist".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "no staged dictionary entry with id `does-not-exist`",
+        ),
+        (
+            vec![
+                "--approve-word".into(),
+                " staged-approve ".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "word ID must not be empty or have surrounding whitespace",
+        ),
+        (
+            vec![
+                "--reject-word".into(),
+                "-x".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "unknown argument `-x`",
+        ),
+        (
+            vec![
+                "--approve-word".into(),
+                "a".into(),
+                "b".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "unexpected extra argument `b`",
+        ),
+        (
+            vec![
+                "--approve-word".into(),
+                "a".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "duplicate `--dictionary` flag",
+        ),
+        (
+            vec![
+                "--approve-word".into(),
+                "a".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "pellin --approve-word failed:",
+        ),
+    ];
+    #[cfg(unix)]
+    {
+        let dict_link = dir.join("dict-link.json");
+        std::os::unix::fs::symlink(&dict_path, &dict_link).expect("dict symlink");
+        let dangling_link = dir.join("dangling-link.json");
+        std::os::unix::fs::symlink(&missing_dict, &dangling_link).expect("dangling symlink");
+        failing_cases.push((
+            vec![
+                "--approve-word".into(),
+                "active-1".into(),
+                "--dictionary".into(),
+                dict_link.as_os_str().to_os_string(),
+            ],
+            "must not be a symlink",
+        ));
+        failing_cases.push((
+            vec![
+                "--reject-word".into(),
+                "active-1".into(),
+                "--dictionary".into(),
+                dangling_link.as_os_str().to_os_string(),
+            ],
+            "must not be a symlink",
+        ));
+    }
+    for (args, expected_err) in failing_cases {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("run failing --approve-word/--reject-word case");
+        assert!(
+            !out.status.success(),
+            "expected failure for args={args:?}, got stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected_err),
+            "expected stderr containing `{expected_err}` for args={args:?}, got stderr={stderr}"
+        );
+    }
+    assert!(
+        !missing_dict.exists(),
+        "--approve-word must not create missing dictionary file"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

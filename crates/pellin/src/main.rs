@@ -25,6 +25,12 @@
 //! - `pellin --import-words <PATH> [--dictionary <PATH>] [--staged]`: Imports
 //!   `corrections.txt` rules into `My words` (default `Active`, or `Staged` with
 //!   `--staged`), validates compilation, saves atomically, and prints compact JSON.
+//! - `pellin --approve-word <ID> [--dictionary <PATH>]`: Promotes a single `Staged`
+//!   `My words` entry to `Active`, validates compilation, saves atomically, and
+//!   prints compact JSON.
+//! - `pellin --reject-word <ID> [--dictionary <PATH>]`: Removes a single `Staged`
+//!   `My words` entry (leaving `Active` entries untouched), saves atomically, and
+//!   prints compact JSON.
 
 mod cli;
 
