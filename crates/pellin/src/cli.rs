@@ -1,7 +1,7 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--show-settings`,
-//! `--update-settings`, `--list-words`, `--export-words`, `--import-words`, `--add-word`,
-//! `--approve-word`, `--reject-word`, `--enable-word`, `--disable-word`, `--remove-word`,
+//! `--update-settings`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`,
+//! `--approve-word`, `--reject-word`, `--record-edit`, `--enable-word`, `--disable-word`, `--remove-word`,
 //! `--postprocess`).
 
 use std::env;
@@ -165,6 +165,20 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --list-words failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--search-words" => {
+            match parse_search_words_cli_args(&args[1..])
+                .and_then(run_search_words)
+                .and_then(|entries| {
+                    write_stdout(&format!("{}\n", format_words_list_json(&entries)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --search-words failed: {err}");
                     process::exit(1);
                 }
             }
@@ -1345,6 +1359,143 @@ fn format_word_review_json(id_field: &str, id: &str, total_entries: usize) -> St
         "{{\"{id_field}\":\"{}\",\"total_entries\":{total_entries}}}",
         escape_json(id)
     )
+}
+
+#[derive(Debug)]
+struct SearchWordsArgs {
+    query: String,
+    status: Option<EntryStatus>,
+    enabled: Option<bool>,
+    limit: Option<usize>,
+    dict_path: PathBuf,
+}
+
+fn parse_word_status_flag(slot: &mut Option<EntryStatus>, val: &str) -> io::Result<()> {
+    let parsed = match val.trim().to_ascii_lowercase().as_str() {
+        "active" => EntryStatus::Active,
+        "staged" => EntryStatus::Staged,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid `--status` value {val:?} (expected active or staged)"),
+            ));
+        }
+    };
+    assign_unique_value(slot, "--status", parsed)
+}
+
+fn parse_bool_filter_flag(slot: &mut Option<bool>, flag: &str, val: &str) -> io::Result<()> {
+    let parsed = match val.trim().to_ascii_lowercase().as_str() {
+        "true" => true,
+        "false" => false,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid `{flag}` value {val:?} (expected true or false)"),
+            ));
+        }
+    };
+    assign_unique_value(slot, flag, parsed)
+}
+
+fn parse_search_words_cli_args(args: &[String]) -> io::Result<SearchWordsArgs> {
+    let mut query: Option<String> = None;
+    let mut status: Option<EntryStatus> = None;
+    let mut enabled: Option<bool> = None;
+    let mut limit: Option<usize> = None;
+    let mut dict_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--query" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--query requires a search string value",
+                )
+            })?;
+            assign_unique_value(&mut query, "--query", val.to_string())?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--query=") {
+            assign_unique_value(&mut query, "--query", val.to_string())?;
+            i += 1;
+        } else if arg == "--status" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--status requires a value (active or staged)",
+                )
+            })?;
+            parse_word_status_flag(&mut status, val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--status=") {
+            parse_word_status_flag(&mut status, val)?;
+            i += 1;
+        } else if arg == "--enabled" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--enabled requires a boolean value (true or false)",
+                )
+            })?;
+            parse_bool_filter_flag(&mut enabled, "--enabled", val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--enabled=") {
+            parse_bool_filter_flag(&mut enabled, "--enabled", val)?;
+            i += 1;
+        } else if arg == "--limit" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--limit requires a non-negative integer",
+                )
+            })?;
+            parse_limit_flag(&mut limit, val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--limit=") {
+            parse_limit_flag(&mut limit, val)?;
+            i += 1;
+        } else if arg == "--dictionary" {
+            let val = next_flag_path(args, i, "--dictionary", "file")?;
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--dictionary=") {
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected positional argument `{arg}`"),
+            ));
+        }
+    }
+
+    Ok(SearchWordsArgs {
+        query: query.unwrap_or_default(),
+        status,
+        enabled,
+        limit,
+        dict_path: dict_path.unwrap_or_else(default_dictionary_path),
+    })
+}
+
+fn run_search_words(spec: SearchWordsArgs) -> io::Result<Vec<DictionaryEntry>> {
+    let store = match DictionaryStore::load_json(&spec.dict_path) {
+        Ok(store) => store,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DictionaryStore::new(),
+        Err(err) => return Err(err),
+    };
+    Ok(store
+        .search_entries(&spec.query, spec.status, spec.enabled, spec.limit)
+        .into_iter()
+        .cloned()
+        .collect())
 }
 
 #[derive(Debug)]

@@ -1133,3 +1133,44 @@ fn dictionary_model_preview_edit_suggestions_is_read_only_and_deduplicates() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn my_words_model_search_entries_is_read_only_and_filters_accurately() {
+    use pellin_core::dictionary::EntryStatus;
+
+    let dir = unique_temp_dir("my_words_search");
+    let dict_path = dir.join("dictionary.json");
+    let live = std::sync::Arc::new(
+        pellin_core::dictionary::LiveDictionary::try_new(
+            &pellin_core::dictionary::DictionaryStore::new(),
+        )
+        .expect("live"),
+    );
+    let mut model =
+        pellin_ui::sheets::MyWordsModel::load_or_new(&dict_path, live).expect("load_or_new");
+
+    // Read-only search on empty store does not create dictionary.json
+    assert!(model.search_entries("veeqo", None, None, None).is_empty());
+    assert!(!dict_path.exists());
+
+    model
+        .import_corrections_txt("veeqo -> Veeqo\nclaud -> Claude\n")
+        .expect("import");
+    let staged_ids = model
+        .record_user_edit("try eleven labs", "try ElevenLabs")
+        .expect("record_user_edit");
+    assert_eq!(staged_ids.len(), 1);
+
+    let active_matches = model.search_entries("clau", Some(EntryStatus::Active), Some(true), None);
+    assert_eq!(active_matches.len(), 1);
+    assert_eq!(active_matches[0].written, "Claude");
+
+    let staged_matches = model.search_entries("eleven", Some(EntryStatus::Staged), None, None);
+    assert_eq!(staged_matches.len(), 1);
+    assert_eq!(staged_matches[0].written, "ElevenLabs");
+
+    assert!(model.search_entries("", None, None, Some(0)).is_empty());
+    assert_eq!(model.search_entries("", None, None, Some(2)).len(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

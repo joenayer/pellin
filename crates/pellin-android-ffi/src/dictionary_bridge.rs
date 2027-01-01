@@ -145,6 +145,36 @@ impl AndroidDictionaryBridge {
         self.commit_active_change(next)
     }
 
+    /// Pure read-only search over dictionary entries with optional query, status
+    /// (`"active"` or `"staged"`), enabled, and limit filters, serialized as a JSON
+    /// array of [`DictionaryEntry`] objects. Never mutates disk or `LiveDictionary`.
+    pub fn search_entries_json(
+        &self,
+        query: &str,
+        status_filter: Option<&str>,
+        enabled_filter: Option<bool>,
+        limit: Option<usize>,
+    ) -> io::Result<String> {
+        let status = match status_filter {
+            None => None,
+            Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+                "active" => Some(EntryStatus::Active),
+                "staged" => Some(EntryStatus::Staged),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("invalid status filter {raw:?} (expected active or staged)"),
+                    ));
+                }
+            },
+        };
+        let matched = self
+            .store
+            .search_entries(query, status, enabled_filter, limit);
+        serde_json::to_string(&matched)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
     /// Pure read-only preview of novel candidate replacements inferred from a user's
     /// post-dictation edit, serialized as a JSON array of `{spoken, written}` objects.
     /// Never mutates disk or `LiveDictionary`.

@@ -169,6 +169,48 @@ impl DictionaryStore {
         self.entries.len() < before
     }
 
+    /// Pure read-only search over dictionary entries with optional query, status,
+    /// enabled, and limit filters.
+    ///
+    /// Matches trimmed Unicode-lowercased `query` as a substring against `id`,
+    /// `written`, or any `spoken` alias. `limit = Some(0)` returns an empty list.
+    #[must_use]
+    pub fn search_entries(
+        &self,
+        query: &str,
+        status: Option<EntryStatus>,
+        enabled: Option<bool>,
+        limit: Option<usize>,
+    ) -> Vec<&DictionaryEntry> {
+        let needle = query.trim().to_lowercase();
+        let iter = self.entries.iter().filter(|entry| {
+            if let Some(expected_status) = status {
+                if entry.status != expected_status {
+                    return false;
+                }
+            }
+            if let Some(expected_enabled) = enabled {
+                if entry.enabled != expected_enabled {
+                    return false;
+                }
+            }
+            if needle.is_empty() {
+                return true;
+            }
+            entry.id.to_lowercase().contains(&needle)
+                || entry.written.to_lowercase().contains(&needle)
+                || entry
+                    .spoken
+                    .iter()
+                    .any(|spoken| spoken.to_lowercase().contains(&needle))
+        });
+
+        match limit {
+            Some(max) => iter.take(max).collect(),
+            None => iter.collect(),
+        }
+    }
+
     /// Pure read-only preview of novel candidate replacements inferred from a user's
     /// post-dictation edit, excluding any candidate whose ASCII-lowercased `spoken` form
     /// already exists in either `Active` or `Staged` entries.

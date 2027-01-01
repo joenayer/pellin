@@ -289,6 +289,19 @@ impl MyWordsModel {
             .collect()
     }
 
+    /// Pure read-only search over dictionary entries with optional query, status,
+    /// enabled, and limit filters. Never mutates disk or `LiveDictionary`.
+    #[must_use]
+    pub fn search_entries(
+        &self,
+        query: &str,
+        status: Option<EntryStatus>,
+        enabled: Option<bool>,
+        limit: Option<usize>,
+    ) -> Vec<&DictionaryEntry> {
+        self.store.search_entries(query, status, enabled, limit)
+    }
+
     /// Stages a new word candidate for user review. Trims whitespace and never mutates `LiveDictionary`.
     pub fn stage_candidate(
         &mut self,

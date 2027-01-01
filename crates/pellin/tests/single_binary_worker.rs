@@ -3906,3 +3906,167 @@ fn cli_record_edit_supports_dry_run_staging_sovereignty_and_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_search_words_filters_by_query_status_enabled_limit_and_guards() {
+    let dir = std::env::temp_dir().join(format!(
+        "pellin_cli_search_words_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing_dict = dir.join("missing_dictionary.json");
+
+    // 1. Missing dictionary file returns [] without creating the file on disk
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--search-words", "--query", "veeqo", "--dictionary"])
+        .arg(&missing_dict)
+        .output()
+        .expect("run --search-words on missing dictionary");
+    assert!(
+        out.status.success(),
+        "missing dictionary --search-words failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[]");
+    assert!(
+        !missing_dict.exists(),
+        "--search-words must not create missing dictionary file"
+    );
+
+    // 2. Seed active (enabled + disabled) and staged entries
+    let dict_path = dir.join("dictionary.json");
+    let seed_active = std::process::Command::new(pellin_bin())
+        .args(["--add-word", "--spoken", "veeko", "Veeqo", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("seed active word 1");
+    assert!(
+        seed_active.status.success(),
+        "seed active word 1 failed: {}",
+        String::from_utf8_lossy(&seed_active.stderr)
+    );
+
+    let seed_disabled = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-word",
+            "--spoken",
+            "veeco",
+            "--disabled",
+            "Veeqo Legacy",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("seed active word 2");
+    assert!(
+        seed_disabled.status.success(),
+        "seed active word 2 failed: {}",
+        String::from_utf8_lossy(&seed_disabled.stderr)
+    );
+
+    let seed_staged = std::process::Command::new(pellin_bin())
+        .args([
+            "--record-edit",
+            "--dictated",
+            "deploy veeko-stage now",
+            "--edited",
+            "deploy Veeqo-Stage now",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("seed staged word");
+    assert!(seed_staged.status.success());
+
+    // 3. Query + status + enabled + limit filtering (supports both --flag val and --flag=val)
+    let active_enabled = std::process::Command::new(pellin_bin())
+        .args([
+            "--search-words",
+            "--query=VEEQO",
+            "--status",
+            "active",
+            "--enabled=true",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("run --search-words active enabled");
+    assert!(active_enabled.status.success());
+    let active_json = String::from_utf8_lossy(&active_enabled.stdout);
+    assert!(
+        active_json.contains("\"written\":\"Veeqo\""),
+        "got {active_json}"
+    );
+    assert!(!active_json.contains("Veeqo Legacy"), "got {active_json}");
+    assert!(!active_json.contains("Veeqo-Stage"), "got {active_json}");
+
+    let staged_only = std::process::Command::new(pellin_bin())
+        .args(["--search-words", "--status=staged", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --search-words staged");
+    assert!(staged_only.status.success());
+    let staged_json = String::from_utf8_lossy(&staged_only.stdout);
+    assert!(staged_json.contains("Veeqo-Stage"), "got {staged_json}");
+    assert!(
+        !staged_json.contains("\"written\":\"Veeqo\""),
+        "got {staged_json}"
+    );
+
+    let limit_zero = std::process::Command::new(pellin_bin())
+        .args(["--search-words", "--limit", "0", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --search-words --limit 0");
+    assert!(limit_zero.status.success());
+    assert_eq!(String::from_utf8_lossy(&limit_zero.stdout).trim(), "[]");
+
+    let limit_one = std::process::Command::new(pellin_bin())
+        .args([
+            "--search-words",
+            "--query",
+            "veeqo",
+            "--limit=1",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("run --search-words --limit=1");
+    assert!(limit_one.status.success());
+    let limit_one_json = String::from_utf8_lossy(&limit_one.stdout);
+    assert_eq!(
+        limit_one_json.matches("\"id\":\"").count(),
+        1,
+        "got {limit_one_json}"
+    );
+
+    // 4. Invalid status, invalid enabled, invalid limit, duplicate flags, unknown flags,
+    // and unexpected positional args are rejected
+    for bad_args in [
+        vec!["--search-words", "--status", "bogus"],
+        vec!["--search-words", "--enabled", "maybe"],
+        vec!["--search-words", "--limit", "abc"],
+        vec!["--search-words", "--limit", "-1"],
+        vec!["--search-words", "--query", "a", "--query", "b"],
+        vec!["--search-words", "--status", "active", "--status=staged"],
+        vec!["--search-words", "--enabled", "true", "--enabled=false"],
+        vec!["--search-words", "--limit", "1", "--limit=2"],
+        vec!["--search-words", "--bogus"],
+        vec!["--search-words", "extra_positional"],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --search-words");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
