@@ -2637,7 +2637,8 @@ fn cli_postprocess_applies_dictionary_cleanup_and_ai_app_block_with_guards() {
     let missing_dict = dir.join("missing-dict.json");
     let missing_settings = dir.join("missing-settings.json");
 
-    // Seed 1 active rule (`veeqo` -> `Veeqo`) and 1 staged rule (`kling` -> `Kling`).
+    // Seed 1 active enabled rule (`veeqo` -> `Veeqo`), 1 active disabled rule
+    // (`shipero` -> `ShipHero`), and 1 staged rule (`kling` -> `Kling`).
     let mut store = pellin_core::dictionary::DictionaryStore::new();
     store.add_entry(pellin_core::dictionary::DictionaryEntry {
         id: "veeqo-1".into(),
@@ -2646,6 +2647,16 @@ fn cli_postprocess_applies_dictionary_cleanup_and_ai_app_block_with_guards() {
         case_sensitive: false,
         whole_word: true,
         enabled: true,
+        status: pellin_core::dictionary::EntryStatus::Active,
+        source: pellin_core::dictionary::EntrySource::Manual,
+    });
+    store.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "shiphero-disabled".into(),
+        spoken: vec!["shipero".into()],
+        written: "ShipHero".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: false,
         status: pellin_core::dictionary::EntryStatus::Active,
         source: pellin_core::dictionary::EntrySource::Manual,
     });
@@ -2666,10 +2677,14 @@ fn cli_postprocess_applies_dictionary_cleanup_and_ai_app_block_with_guards() {
     settings.set_cleanup_opt_in(true);
     settings.save_atomic(&settings_path).expect("save settings");
 
-    // 1) Verbatim default (no settings file, no --cleanup): preserves fillers, applies active rule only.
+    // 1) Verbatim default (no settings file, no --cleanup): preserves fillers, applies active enabled rule only.
     let out_verbatim = std::process::Command::new(pellin_bin())
         .env("PELLIN_SETTINGS_PATH", &missing_settings)
-        .args(["--postprocess", "um open veeqo and kling", "--dictionary"])
+        .args([
+            "--postprocess",
+            "um open veeqo and kling and shipero",
+            "--dictionary",
+        ])
         .arg(&dict_path)
         .output()
         .expect("run --postprocess verbatim");
@@ -2680,7 +2695,7 @@ fn cli_postprocess_applies_dictionary_cleanup_and_ai_app_block_with_guards() {
     );
     assert_eq!(
         String::from_utf8_lossy(&out_verbatim.stdout).trim(),
-        r#"{"text":"um open Veeqo and kling","cleanup_opt_in":false,"target_is_ai_app":false,"cleanup_applied":false,"active_rules":1}"#
+        r#"{"text":"um open Veeqo and kling and shipero","cleanup_opt_in":false,"target_is_ai_app":false,"cleanup_applied":false,"active_rules":1}"#
     );
 
     // 2) Cleanup enabled via --settings in a standard app removes fillers + capitalizes + applies dictionary.
@@ -2763,11 +2778,85 @@ fn cli_postprocess_applies_dictionary_cleanup_and_ai_app_block_with_guards() {
         r#"{"text":"Open Veeqo.","cleanup_opt_in":true,"target_is_ai_app":false,"cleanup_applied":true,"active_rules":1}"#
     );
 
+    // 4b) `--` end-of-options separator allows leading-dash transcripts, plus empty & JSON-escaped multiline text.
+    let out_dash = std::process::Command::new(pellin_bin())
+        .args(["--postprocess", "--dictionary"])
+        .arg(&dict_path)
+        .args(["--cleanup=false", "--", "-5 degrees"])
+        .output()
+        .expect("run --postprocess leading-dash");
+    assert!(
+        out_dash.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_dash.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_dash.stdout).trim(),
+        r#"{"text":"-5 degrees","cleanup_opt_in":false,"target_is_ai_app":false,"cleanup_applied":false,"active_rules":1}"#
+    );
+
+    let out_empty = std::process::Command::new(pellin_bin())
+        .args(["--postprocess", "", "--dictionary"])
+        .arg(&dict_path)
+        .args(["--cleanup=false"])
+        .output()
+        .expect("run --postprocess empty text");
+    assert!(
+        out_empty.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_empty.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_empty.stdout).trim(),
+        r#"{"text":"","cleanup_opt_in":false,"target_is_ai_app":false,"cleanup_applied":false,"active_rules":1}"#
+    );
+
+    let out_escaped = std::process::Command::new(pellin_bin())
+        .args([
+            "--postprocess",
+            "say \"hi\"\npath\\to\\veeqo",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .args(["--cleanup=false"])
+        .output()
+        .expect("run --postprocess json escaping");
+    assert!(
+        out_escaped.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_escaped.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_escaped.stdout).trim(),
+        r#"{"text":"say \"hi\"\npath\\to\\Veeqo","cleanup_opt_in":false,"target_is_ai_app":false,"cleanup_applied":false,"active_rules":1}"#
+    );
+
     // 5) Guard cases: missing text, missing explicit files, invalid/duplicate/leading-dash/control-char flags, symlinks.
     let mut failing_cases: Vec<(Vec<std::ffi::OsString>, &str)> = vec![
         (
             vec!["--postprocess".into()],
             "missing input text for `--postprocess`",
+        ),
+        (
+            vec!["--postprocess".into(), "--".into()],
+            "missing input text for `--postprocess`",
+        ),
+        (
+            vec!["--postprocess".into(), "hello".into(), "--cleanup".into()],
+            "missing value for `--cleanup`",
+        ),
+        (
+            vec!["--postprocess".into(), "hello".into(), "--settings".into()],
+            "--settings requires a non-empty file path",
+        ),
+        (
+            vec![
+                "--postprocess".into(),
+                "--".into(),
+                "-5".into(),
+                "extra".into(),
+            ],
+            "unexpected extra argument `extra`",
         ),
         (
             vec![

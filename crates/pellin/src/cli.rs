@@ -1360,25 +1360,35 @@ fn parse_postprocess_cli_args(args: &[String]) -> io::Result<PostprocessArgs> {
     let mut cleanup_override: Option<bool> = None;
     let mut app_id: Option<String> = None;
     let mut window_title: Option<String> = None;
+    let mut after_double_dash = false;
     let mut i = 0;
 
     while i < args.len() {
         let arg = args[i].as_str();
-        if arg == "--dictionary" {
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+            i += 1;
+        } else if !after_double_dash && arg == "--dictionary" {
             let val = next_flag_path(args, i, "--dictionary", "file")?;
             assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
             i += 2;
-        } else if let Some(val) = arg.strip_prefix("--dictionary=") {
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--dictionary="))
+            .flatten()
+        {
             assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
             i += 1;
-        } else if arg == "--settings" {
+        } else if !after_double_dash && arg == "--settings" {
             let val = next_flag_path(args, i, "--settings", "file")?;
             assign_unique_path(&mut settings_path, "--settings", val, "file")?;
             i += 2;
-        } else if let Some(val) = arg.strip_prefix("--settings=") {
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--settings="))
+            .flatten()
+        {
             assign_unique_path(&mut settings_path, "--settings", val, "file")?;
             i += 1;
-        } else if arg == "--cleanup" {
+        } else if !after_double_dash && arg == "--cleanup" {
             let val = next_flag_value(args, i, "--cleanup")?;
             assign_unique_value(
                 &mut cleanup_override,
@@ -1386,14 +1396,17 @@ fn parse_postprocess_cli_args(args: &[String]) -> io::Result<PostprocessArgs> {
                 parse_bool_flag("--cleanup", val)?,
             )?;
             i += 2;
-        } else if let Some(val) = arg.strip_prefix("--cleanup=") {
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--cleanup="))
+            .flatten()
+        {
             assign_unique_value(
                 &mut cleanup_override,
                 "--cleanup",
                 parse_bool_flag("--cleanup", val)?,
             )?;
             i += 1;
-        } else if arg == "--app-id" {
+        } else if !after_double_dash && arg == "--app-id" {
             let val = next_flag_value(args, i, "--app-id")?;
             assign_unique_value(
                 &mut app_id,
@@ -1401,14 +1414,17 @@ fn parse_postprocess_cli_args(args: &[String]) -> io::Result<PostprocessArgs> {
                 parse_non_empty_text_flag("--app-id", val)?,
             )?;
             i += 2;
-        } else if let Some(val) = arg.strip_prefix("--app-id=") {
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--app-id="))
+            .flatten()
+        {
             assign_unique_value(
                 &mut app_id,
                 "--app-id",
                 parse_non_empty_text_flag("--app-id", val)?,
             )?;
             i += 1;
-        } else if arg == "--window-title" {
+        } else if !after_double_dash && arg == "--window-title" {
             let val = next_flag_value(args, i, "--window-title")?;
             assign_unique_value(
                 &mut window_title,
@@ -1416,19 +1432,24 @@ fn parse_postprocess_cli_args(args: &[String]) -> io::Result<PostprocessArgs> {
                 parse_non_empty_text_flag("--window-title", val)?,
             )?;
             i += 2;
-        } else if let Some(val) = arg.strip_prefix("--window-title=") {
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--window-title="))
+            .flatten()
+        {
             assign_unique_value(
                 &mut window_title,
                 "--window-title",
                 parse_non_empty_text_flag("--window-title", val)?,
             )?;
             i += 1;
-        } else if arg.starts_with('-') {
+        } else if !after_double_dash && arg.starts_with('-') {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("unknown argument `{arg}`"),
             ));
         } else if text.is_none() {
+            // Empty, multiline, and (after `--`) leading-dash transcripts are valid input;
+            // `format_postprocess_json` escapes all JSON control chars on output.
             text = Some(arg.to_string());
             i += 1;
         } else {

@@ -46,7 +46,7 @@
 //! - `pellin --remove-word <ID> [--dictionary <PATH>]`: Removes any `My words`
 //!   entry (`Active` or `Staged`) by ID, validates compilation, saves atomically,
 //!   and prints compact JSON.
-//! - `pellin --postprocess <TEXT> [--dictionary <PATH>] [--settings <PATH>] [--cleanup <true|false>] [--app-id <ID>] [--window-title <TITLE>]`:
+//! - `pellin --postprocess [--dictionary <PATH>] [--settings <PATH>] [--cleanup <true|false>] [--app-id <ID>] [--window-title <TITLE>] [--] <TEXT>`:
 //!   Runs Pellin's deterministic ADR-003 / ADR-004 post-decode pipeline (read-only)
 //!   and prints the resulting transcript and flags as compact JSON.
 
