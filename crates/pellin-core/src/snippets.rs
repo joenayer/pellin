@@ -192,6 +192,60 @@ impl SnippetStore {
         self.entries.len() < before
     }
 
+    /// Imports voice snippets from portable line-oriented `snippets.txt` text (`trigger -> expansion`).
+    ///
+    /// Ignores blank lines, `#` full-line comments, malformed lines without `->`, invalid entries,
+    /// and case-insensitive duplicate triggers. Supports `\\`, `\n`, `\r`, and `\t` escapes in
+    /// expansions so multiline snippets round-trip losslessly. Returns the count of newly added entries.
+    pub fn import_snippets_txt(&mut self, text: &str, enabled: bool) -> usize {
+        let mut added = 0usize;
+        for raw_line in text.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((raw_trigger, raw_expansion)) = trimmed.split_once("->") else {
+                continue;
+            };
+            let trigger = raw_trigger.trim();
+            let expansion_raw = raw_expansion.trim();
+            if trigger.is_empty() || expansion_raw.is_empty() {
+                continue;
+            }
+            let expansion = unescape_snippet_txt_value(expansion_raw);
+            if let Ok(entry) = self.add_snippet(trigger, &expansion) {
+                if !enabled {
+                    let toggled = self.set_enabled(&entry.id, false);
+                    debug_assert!(toggled, "newly added snippet ID must exist");
+                }
+                added += 1;
+            }
+        }
+        added
+    }
+
+    /// Exports enabled snippets in portable `snippets.txt` format (`trigger -> expansion\n`).
+    ///
+    /// Escapes `\`, `\n`, `\r`, and `\t` in expansions so multiline snippets round-trip losslessly.
+    #[must_use]
+    pub fn export_snippets_txt(&self) -> String {
+        let mut out = String::new();
+        for entry in &self.entries {
+            if !entry.enabled {
+                continue;
+            }
+            let trigger = entry.trigger.trim();
+            if trigger.is_empty() || entry.expansion.trim().is_empty() {
+                continue;
+            }
+            out.push_str(trigger);
+            out.push_str(" -> ");
+            out.push_str(&escape_snippet_txt_value(&entry.expansion));
+            out.push('\n');
+        }
+        out
+    }
+
     /// Compiles all enabled snippets into an immutable zero-latency matcher.
     pub fn compile(&self) -> Result<CompiledSnippets, BuildError> {
         CompiledSnippets::compile(&self.entries)
@@ -675,4 +729,41 @@ fn verify_opened_snippets_file(
     #[cfg(not(unix))]
     let _ = pre_meta;
     Ok(())
+}
+
+fn escape_snippet_txt_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unescape_snippet_txt_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }

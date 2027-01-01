@@ -3385,3 +3385,102 @@ fn cli_postprocess_applies_snippets_after_dictionary_even_in_ai_apps() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_import_and_export_snippets_txt_roundtrip_and_guards() {
+    let dir = unique_temp_dir("cli_snippets_io");
+    let snip_path = dir.join("snippets.json");
+    let txt_path = dir.join("snippets.txt");
+
+    // 1. Default --export-snippets with missing PELLIN_SNIPPETS_PATH outputs empty without creating file
+    let out = std::process::Command::new(pellin_bin())
+        .arg("--export-snippets")
+        .env("PELLIN_SNIPPETS_PATH", &snip_path)
+        .output()
+        .expect("run --export-snippets default");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert!(!snip_path.exists());
+
+    // 2. Explicit --export-snippets --snippets <missing> fails cleanly
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--export-snippets", "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("run --export-snippets explicit missing");
+    assert!(!out.status.success());
+
+    // 3. --import-snippets imports active snippets from snippets.txt
+    std::fs::write(
+        &txt_path,
+        "# voice snippets\nmy calendly -> https://cal.com/joel\nsign off -> Best,\\nJoel\n",
+    )
+    .expect("write snippets.txt");
+
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--import-snippets"])
+        .arg(&txt_path)
+        .arg("--snippets")
+        .arg(&snip_path)
+        .output()
+        .expect("run --import-snippets");
+    assert!(
+        out.status.success(),
+        "--import-snippets failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        r#"{"imported":2,"active_patterns":2}"#
+    );
+
+    // 4. --import-snippets --disabled adds disabled snippet without increasing active_patterns
+    let disabled_txt = dir.join("disabled.txt");
+    std::fs::write(&disabled_txt, "hidden -> secret\n").expect("write disabled.txt");
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--import-snippets", "--disabled", "--snippets"])
+        .arg(&snip_path)
+        .arg("--")
+        .arg(&disabled_txt)
+        .output()
+        .expect("run --import-snippets --disabled");
+    assert!(
+        out.status.success(),
+        "--import-snippets --disabled failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        r#"{"imported":1,"active_patterns":2}"#
+    );
+
+    // 5. --export-snippets exports only enabled snippets with escaped newlines
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--export-snippets", "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("run --export-snippets populated");
+    assert!(out.status.success());
+    let exported = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        exported.contains("my calendly -> https://cal.com/joel\n"),
+        "got {exported}"
+    );
+    assert!(
+        exported.contains("sign off -> Best,\\nJoel\n"),
+        "got {exported}"
+    );
+    assert!(!exported.contains("hidden"));
+
+    // 6. Reject directory as input file
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--import-snippets"])
+        .arg(&dir)
+        .arg("--snippets")
+        .arg(&snip_path)
+        .output()
+        .expect("run --import-snippets dir");
+    assert!(!out.status.success());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -98,6 +98,23 @@ impl AndroidSnippetsBridge {
         self.commit_change(next)
     }
 
+    /// Imports snippets from portable `snippets.txt` text, persisting atomically and
+    /// hot-reloading in a single transaction if any new entries were added.
+    pub fn import_snippets_txt(&mut self, text: &str, enabled: bool) -> io::Result<usize> {
+        let mut next = self.store.clone();
+        let added = next.import_snippets_txt(text, enabled);
+        if added > 0 {
+            self.commit_change(next)?;
+        }
+        Ok(added)
+    }
+
+    /// Exports enabled snippets in portable `snippets.txt` format.
+    #[must_use]
+    pub fn export_snippets_txt(&self) -> String {
+        self.store.export_snippets_txt()
+    }
+
     fn commit_change(&mut self, next: SnippetStore) -> io::Result<()> {
         let compiled = CompiledSnippets::compile(next.entries())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;

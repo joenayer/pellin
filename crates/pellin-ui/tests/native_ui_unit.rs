@@ -902,3 +902,45 @@ fn snippets_model_crud_persistence_hot_reload_and_security_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn snippets_model_import_export_txt_atomic_persist_and_hot_reload() {
+    let dir = unique_temp_dir("snippets_model_io");
+    let path = dir.join("snippets.json");
+    let live = std::sync::Arc::new(pellin_core::snippets::LiveSnippets::empty());
+    let mut model =
+        pellin_ui::sheets::SnippetsModel::load_or_new(&path, std::sync::Arc::clone(&live))
+            .expect("load_or_new");
+
+    let imported = model
+        .import_snippets_txt(
+            "# comment\nmy email -> joel@example.com\nsign off -> Best,\\nJoel\n",
+            true,
+        )
+        .expect("import_snippets_txt");
+    assert_eq!(imported, 2);
+    assert_eq!(live.pattern_count(), 2);
+    assert_eq!(live.apply("send to my email"), "send to joel@example.com");
+
+    // Duplicate import is a no-op returning 0
+    assert_eq!(
+        model
+            .import_snippets_txt("MY EMAIL -> other@example.com\n", true)
+            .expect("dup import"),
+        0
+    );
+
+    let exported = model.export_snippets_txt();
+    assert!(exported.contains("my email -> joel@example.com\n"));
+    assert!(exported.contains("sign off -> Best,\\nJoel\n"));
+
+    // Reload from disk to confirm atomic persistence
+    let reloaded = pellin_ui::sheets::SnippetsModel::load_or_new(
+        &path,
+        std::sync::Arc::new(pellin_core::snippets::LiveSnippets::empty()),
+    )
+    .expect("reload");
+    assert_eq!(reloaded.entries().len(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

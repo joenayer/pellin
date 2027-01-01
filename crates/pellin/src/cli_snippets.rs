@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
 
-use pellin_core::snippets::{LiveSnippets, SnippetEntry, SnippetStore};
+use pellin_core::snippets::{LiveSnippets, SnippetEntry, SnippetStore, MAX_SNIPPETS_BYTES};
 use pellin_ui::sheets::SnippetsModel;
 
 use crate::cli::{
     assign_unique_flag, assign_unique_path, default_path_from_env_or_exe, escape_json,
-    next_flag_path, parse_single_path_flag, write_stdout,
+    next_flag_path, parse_single_path_flag, read_bounded_regular_text, write_stdout,
 };
 
 pub(crate) fn default_snippets_path() -> PathBuf {
@@ -131,6 +131,35 @@ pub(crate) fn try_handle_snippet_command(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --remove-snippet failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        Some("--export-snippets") => {
+            match parse_single_path_flag(&args[1..], "--snippets")
+                .and_then(|path| run_list_snippets(path.as_deref()))
+                .and_then(|store| write_stdout(&store.export_snippets_txt()))
+            {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --export-snippets failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        Some("--import-snippets") => {
+            match parse_import_snippets_cli_args(&args[1..])
+                .and_then(run_import_snippets)
+                .and_then(|(imported, active_patterns)| {
+                    write_stdout(&format!(
+                        "{{\"imported\":{imported},\"active_patterns\":{active_patterns}}}\n"
+                    ))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --import-snippets failed: {err}");
                     process::exit(1);
                 }
             }
@@ -385,4 +414,78 @@ fn format_snippet_id_action_json(key: &str, id: &str, active_patterns: usize) ->
         "{{\"{key}\":\"{}\",\"active_patterns\":{active_patterns}}}",
         escape_json(id)
     )
+}
+
+struct ImportSnippetsArgs {
+    input_path: PathBuf,
+    snippets_path: PathBuf,
+    disabled: bool,
+}
+
+fn parse_import_snippets_cli_args(args: &[String]) -> io::Result<ImportSnippetsArgs> {
+    let mut input_path: Option<PathBuf> = None;
+    let mut snippets_path: Option<PathBuf> = None;
+    let mut disabled = false;
+    let mut after_double_dash = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+            i += 1;
+        } else if !after_double_dash && arg == "--snippets" {
+            let val = next_flag_path(args, i, "--snippets", "file")?;
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 2;
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--snippets="))
+            .flatten()
+        {
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 1;
+        } else if !after_double_dash && arg == "--disabled" {
+            assign_unique_flag(&mut disabled, "--disabled")?;
+            i += 1;
+        } else if !after_double_dash && arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else if input_path.is_none() {
+            if arg.trim().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "`--import-snippets` requires a non-empty file path",
+                ));
+            }
+            input_path = Some(PathBuf::from(arg));
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected extra argument `{arg}`"),
+            ));
+        }
+    }
+
+    let input_path = input_path.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "`--import-snippets` requires an input file path",
+        )
+    })?;
+    Ok(ImportSnippetsArgs {
+        input_path,
+        snippets_path: snippets_path.unwrap_or_else(default_snippets_path),
+        disabled,
+    })
+}
+
+fn run_import_snippets(spec: ImportSnippetsArgs) -> io::Result<(usize, usize)> {
+    let txt = read_bounded_regular_text(&spec.input_path, MAX_SNIPPETS_BYTES)?;
+    let live = Arc::new(LiveSnippets::empty());
+    let mut model = SnippetsModel::load_or_new(&spec.snippets_path, live)?;
+    let imported = model.import_snippets_txt(&txt, !spec.disabled)?;
+    Ok((imported, model.active_pattern_count()))
 }

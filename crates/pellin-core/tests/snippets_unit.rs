@@ -294,3 +294,41 @@ fn load_json_rejects_invalid_hand_edited_entries() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_and_export_snippets_txt_roundtrip_multiline_dedup_and_disabled() {
+    let mut store = SnippetStore::new();
+    let sample = concat!(
+        "# Portable voice snippets\n",
+        "\n",
+        "my calendly -> https://cal.com/joel\n",
+        "sign off -> Best,\\nJoel\\t(Pellin)\n",
+        "backslash -> C:\\\\Users\\\\joel\n",
+        "MY CALENDLY -> https://duplicate.example\n",
+        "invalid line without arrow\n",
+        "   -> empty trigger\n",
+        "empty expansion ->   \n",
+    );
+    let added = store.import_snippets_txt(sample, true);
+    assert_eq!(added, 3);
+    assert_eq!(store.entries().len(), 3);
+    assert_eq!(store.entries()[1].expansion, "Best,\nJoel\t(Pellin)");
+    assert_eq!(store.entries()[2].expansion, r"C:\Users\joel");
+
+    // Disabled import does not appear in export_snippets_txt
+    let disabled_added = store.import_snippets_txt("secret note -> hidden\n", false);
+    assert_eq!(disabled_added, 1);
+    assert!(!store.entries()[3].enabled);
+
+    let exported = store.export_snippets_txt();
+    assert!(exported.contains("my calendly -> https://cal.com/joel\n"));
+    assert!(exported.contains("sign off -> Best,\\nJoel\\t(Pellin)\n"));
+    assert!(exported.contains("backslash -> C:\\\\Users\\\\joel\n"));
+    assert!(!exported.contains("secret note"));
+
+    // Round-trip exported text into a fresh store
+    let mut reloaded = SnippetStore::new();
+    assert_eq!(reloaded.import_snippets_txt(&exported, true), 3);
+    assert_eq!(reloaded.entries()[1].expansion, "Best,\nJoel\t(Pellin)");
+    assert_eq!(reloaded.entries()[2].expansion, r"C:\Users\joel");
+}

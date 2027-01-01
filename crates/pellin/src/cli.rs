@@ -634,7 +634,7 @@ fn parse_import_words_cli_args(args: &[String]) -> io::Result<(PathBuf, PathBuf,
     ))
 }
 
-fn read_bounded_regular_text(path: &Path, max_bytes: u64) -> io::Result<String> {
+pub(crate) fn read_bounded_regular_text(path: &Path, max_bytes: u64) -> io::Result<String> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
         return Err(io::Error::new(
