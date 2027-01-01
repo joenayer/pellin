@@ -31,6 +31,12 @@
 //! - `pellin --reject-word <ID> [--dictionary <PATH>]`: Removes a single `Staged`
 //!   `My words` entry (leaving `Active` entries untouched), validates compilation,
 //!   saves atomically, and prints compact JSON.
+//! - `pellin --enable-word <ID> [--dictionary <PATH>]`: Enables a `My words` entry
+//!   (`Active` or `Staged`) by ID without changing its status, validates compilation,
+//!   saves atomically, and prints compact JSON.
+//! - `pellin --disable-word <ID> [--dictionary <PATH>]`: Disables a `My words`
+//!   entry (`Active` or `Staged`) by ID without changing its status, validates
+//!   compilation, saves atomically, and prints compact JSON.
 //! - `pellin --remove-word <ID> [--dictionary <PATH>]`: Removes any `My words`
 //!   entry (`Active` or `Staged`) by ID, validates compilation, saves atomically,
 //!   and prints compact JSON.

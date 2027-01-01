@@ -1,6 +1,7 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--delete-take`, `--prune-takes`, `--show-settings`, `--list-words`, `--export-words`,
-//! `--import-words`, `--approve-word`, `--reject-word`, `--remove-word`).
+//! `--import-words`, `--approve-word`, `--reject-word`, `--enable-word`, `--disable-word`,
+//! `--remove-word`).
 
 use std::env;
 use std::fs;
@@ -31,14 +32,18 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
     match cmd {
         "--list-engines" => {
             let models_dir = resolve_models_dir(&args[1..]);
-            println!("{}", format_engines_json(&models_dir));
+            if let Err(err) = write_stdout(&format!("{}\n", format_engines_json(&models_dir))) {
+                eprintln!("pellin --list-engines failed: {err}");
+                process::exit(1);
+            }
             true
         }
         "--take-stats" => {
             match parse_take_cli_args(&args[1..], false)
                 .and_then(|(takes_dir, _)| run_take_stats(&takes_dir))
+                .and_then(|stats| write_stdout(&format!("{}\n", format_take_stats_json(&stats))))
             {
-                Ok(stats) => println!("{}", format_take_stats_json(&stats)),
+                Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --take-stats failed: {err}");
                     process::exit(1);
@@ -49,8 +54,10 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
         "--list-takes" => {
             match parse_take_cli_args(&args[1..], false)
                 .and_then(|(takes_dir, _)| run_list_takes(&takes_dir))
-            {
-                Ok(records) => println!("{}", format_takes_list_json(&records)),
+                .and_then(|records| {
+                    write_stdout(&format!("{}\n", format_takes_list_json(&records)))
+                }) {
+                Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --list-takes failed: {err}");
                     process::exit(1);
@@ -61,11 +68,12 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
         "--delete-take" => {
             match parse_delete_take_cli_args(&args[1..]).and_then(|(take_id, takes_dir)| {
                 let reclaimed = run_delete_take(&takes_dir, &take_id)?;
-                Ok((take_id, reclaimed))
+                write_stdout(&format!(
+                    "{}\n",
+                    format_delete_take_json(&take_id, reclaimed)
+                ))
             }) {
-                Ok((take_id, reclaimed_bytes)) => {
-                    println!("{}", format_delete_take_json(&take_id, reclaimed_bytes));
-                }
+                Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --delete-take failed: {err}");
                     process::exit(1);
@@ -74,10 +82,14 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
             true
         }
         "--prune-takes" => {
-            match parse_take_cli_args(&args[1..], true).and_then(|(takes_dir, settings_path)| {
-                run_prune_takes(&takes_dir, settings_path.as_deref())
-            }) {
-                Ok(report) => println!("{}", format_prune_report_json(&report)),
+            match parse_take_cli_args(&args[1..], true)
+                .and_then(|(takes_dir, settings_path)| {
+                    run_prune_takes(&takes_dir, settings_path.as_deref())
+                })
+                .and_then(|report| {
+                    write_stdout(&format!("{}\n", format_prune_report_json(&report)))
+                }) {
+                Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --prune-takes failed: {err}");
                     process::exit(1);
@@ -88,8 +100,10 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
         "--show-settings" => {
             match parse_single_path_flag(&args[1..], "--settings")
                 .and_then(|settings_path| run_show_settings(settings_path.as_deref()))
-            {
-                Ok(settings) => println!("{}", format_settings_json(&settings)),
+                .and_then(|settings| {
+                    write_stdout(&format!("{}\n", format_settings_json(&settings)))
+                }) {
+                Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --show-settings failed: {err}");
                     process::exit(1);
@@ -100,8 +114,10 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
         "--list-words" => {
             match parse_single_path_flag(&args[1..], "--dictionary")
                 .and_then(|dict_path| run_list_words(dict_path.as_deref()))
-            {
-                Ok(store) => println!("{}", format_words_list_json(store.entries())),
+                .and_then(|store| {
+                    write_stdout(&format!("{}\n", format_words_list_json(store.entries())))
+                }) {
+                Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --list-words failed: {err}");
                     process::exit(1);
@@ -169,6 +185,40 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --reject-word failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--enable-word" => {
+            match parse_word_id_cli_args(&args[1..], "--enable-word").and_then(|(id, dict_path)| {
+                let total = run_set_word_enabled(&id, &dict_path, true)?;
+                write_stdout(&format!(
+                    "{}\n",
+                    format_word_toggle_json("enabled_id", &id, true, total)
+                ))
+            }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --enable-word failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--disable-word" => {
+            match parse_word_id_cli_args(&args[1..], "--disable-word").and_then(
+                |(id, dict_path)| {
+                    let total = run_set_word_enabled(&id, &dict_path, false)?;
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_word_toggle_json("disabled_id", &id, false, total)
+                    ))
+                },
+            ) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --disable-word failed: {err}");
                     process::exit(1);
                 }
             }
@@ -255,24 +305,23 @@ fn assign_unique_path(
             format!("{flag} requires a non-empty {kind} path"),
         ));
     }
-    *slot = Some(PathBuf::from(val));
-    Ok(())
-}
-
-fn next_flag_path<'a>(args: &'a [String], i: usize, flag: &str, kind: &str) -> io::Result<&'a str> {
-    let val = args.get(i + 1).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{flag} requires a non-empty {kind} path"),
-        )
-    })?;
-    if val.starts_with('-') {
+    if val.trim_start().starts_with('-') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("invalid value `{val}` for `{flag}`"),
         ));
     }
-    Ok(val.as_str())
+    *slot = Some(PathBuf::from(val));
+    Ok(())
+}
+
+fn next_flag_path<'a>(args: &'a [String], i: usize, flag: &str, kind: &str) -> io::Result<&'a str> {
+    args.get(i + 1).map(String::as_str).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{flag} requires a non-empty {kind} path"),
+        )
+    })
 }
 
 fn parse_single_path_flag(args: &[String], flag: &str) -> io::Result<Option<PathBuf>> {
@@ -703,6 +752,32 @@ fn run_reject_word(id: &str, dict_path: &Path) -> io::Result<usize> {
     Ok(store.entries().len())
 }
 
+fn run_set_word_enabled(id: &str, dict_path: &Path, enabled: bool) -> io::Result<usize> {
+    let mut store = DictionaryStore::load_json(dict_path)?;
+    if !store.set_enabled(id, enabled) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no dictionary entry with id `{id}`"),
+        ));
+    }
+    CompiledDictionary::compile(store.entries())
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    store.save_atomic_json(dict_path)?;
+    Ok(store.entries().len())
+}
+
+fn format_word_toggle_json(
+    id_field: &str,
+    id: &str,
+    enabled: bool,
+    total_entries: usize,
+) -> String {
+    format!(
+        "{{\"{id_field}\":\"{}\",\"enabled\":{enabled},\"total_entries\":{total_entries}}}",
+        escape_json(id)
+    )
+}
+
 fn run_remove_word(id: &str, dict_path: &Path) -> io::Result<usize> {
     let mut store = DictionaryStore::load_json(dict_path)?;
     if !store.remove(id) {
@@ -937,15 +1012,15 @@ pub(crate) fn escape_json(raw: &str) -> String {
 }
 
 /// Extracts the non-empty value for a CLI option supporting both `--flag value`
-/// and `--flag=value`. Rejects empty values and rejects a subsequent `--flag`
-/// token being mistaken for a value.
+/// and `--flag=value`. Rejects empty/whitespace-only values and rejects a
+/// leading-dash token being mistaken for a value.
 pub(crate) fn flag_value(args: &[String], flag: &str) -> Option<String> {
     let prefix = format!("{flag}=");
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
         if let Some(val) = arg.strip_prefix(&prefix) {
-            if !val.is_empty() && !val.starts_with("--") {
+            if !val.trim().is_empty() && !val.trim_start().starts_with('-') {
                 return Some(val.to_string());
             }
             return None;
@@ -953,7 +1028,7 @@ pub(crate) fn flag_value(args: &[String], flag: &str) -> Option<String> {
         if arg == flag {
             return args
                 .get(i + 1)
-                .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                .filter(|v| !v.trim().is_empty() && !v.trim_start().starts_with('-'))
                 .cloned();
         }
         i += 1;
@@ -1006,6 +1081,18 @@ mod cli_tests {
         );
         assert_eq!(
             flag_value(&vec_s(&["--models-dir", "--other-flag"]), "--models-dir"),
+            None
+        );
+        assert_eq!(
+            flag_value(&vec_s(&["--models-dir", "-x"]), "--models-dir"),
+            None
+        );
+        assert_eq!(
+            flag_value(&vec_s(&["--models-dir= -x"]), "--models-dir"),
+            None
+        );
+        assert_eq!(
+            flag_value(&vec_s(&["--models-dir", "   "]), "--models-dir"),
             None
         );
         assert_eq!(
