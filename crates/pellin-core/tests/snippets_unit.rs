@@ -1,0 +1,296 @@
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use pellin_core::snippets::{
+    LiveSnippets, SnippetError, SnippetStore, MAX_SNIPPETS_BYTES, MAX_SNIPPET_EXPANSION_BYTES,
+    MAX_SNIPPET_TRIGGER_BYTES,
+};
+
+fn unique_temp_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "pellin-snippets-{label}-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+#[test]
+fn expands_spoken_triggers_case_insensitively_with_word_boundaries() {
+    let mut store = SnippetStore::new();
+    store
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add calendly");
+    store
+        .add_snippet("cal", "CAL_SHORT")
+        .expect("add short trigger");
+
+    let live = LiveSnippets::try_new(&store).expect("compile snippets");
+    assert_eq!(live.pattern_count(), 2);
+
+    // Case-insensitive match + trailing punctuation preserved
+    let (out, count) = live.apply_with_stats("Book time via My Calendly.");
+    assert_eq!(count, 1);
+    assert_eq!(out, "Book time via https://cal.com/joel.");
+
+    // Word boundary prevents partial-word or snake_case mangling
+    let (no_match, count_none) = live.apply_with_stats("check the calendar and my_cal today");
+    assert_eq!(count_none, 0);
+    assert_eq!(no_match, "check the calendar and my_cal today");
+
+    // Standalone short trigger matches on boundaries
+    let (short_out, short_count) = live.apply_with_stats("open cal, please");
+    assert_eq!(short_count, 1);
+    assert_eq!(short_out, "open CAL_SHORT, please");
+}
+
+#[test]
+fn leftmost_longest_prefers_longer_trigger_and_never_recurses() {
+    let mut store = SnippetStore::new();
+    store
+        .add_snippet("my email", "hello@paperlove.cards")
+        .expect("add email");
+    store
+        .add_snippet("my email signature", "Best,\nJoel\nmy email")
+        .expect("add signature");
+
+    let live = LiveSnippets::try_new(&store).expect("compile");
+    let (out, count) = live.apply_with_stats("Thanks — my email signature");
+    // Longest trigger wins, and "my email" inside the expansion is NOT re-expanded
+    assert_eq!(count, 1);
+    assert_eq!(out, "Thanks — Best,\nJoel\nmy email");
+}
+
+#[test]
+fn crud_validation_deduplication_and_hot_reload() {
+    let mut store = SnippetStore::new();
+
+    assert_eq!(
+        store.add_snippet("   ", "text"),
+        Err(SnippetError::EmptyTrigger)
+    );
+    assert_eq!(
+        store.add_snippet("hello", ""),
+        Err(SnippetError::EmptyExpansion)
+    );
+    let big_trigger = "a".repeat(MAX_SNIPPET_TRIGGER_BYTES + 1);
+    assert_eq!(
+        store.add_snippet(&big_trigger, "ok"),
+        Err(SnippetError::TriggerTooLong)
+    );
+    let big_expansion = "x".repeat(MAX_SNIPPET_EXPANSION_BYTES + 1);
+    assert_eq!(
+        store.add_snippet("big", &big_expansion),
+        Err(SnippetError::ExpansionTooLong)
+    );
+
+    let first = store
+        .add_snippet("  sign off  ", "Best,\nJoel")
+        .expect("add first");
+    assert_eq!(first.trigger, "sign off");
+    assert!(first.enabled);
+
+    // Duplicate trigger (case-insensitive) rejected
+    assert_eq!(
+        store.add_snippet("SIGN OFF", "Cheers"),
+        Err(SnippetError::DuplicateTrigger)
+    );
+
+    let second = store
+        .add_snippet("support email", "hello@paperlove.cards")
+        .expect("add second");
+
+    // Updating second to collide with first is rejected
+    assert_eq!(
+        store.update_snippet(&second.id, "Sign Off", "other"),
+        Err(SnippetError::DuplicateTrigger)
+    );
+
+    // Updating first in place succeeds
+    let updated = store
+        .update_snippet(&first.id, "sign off", "Warmly,\nJoel")
+        .expect("update first");
+    assert_eq!(updated.expansion, "Warmly,\nJoel");
+
+    // LiveSnippets hot-reload reflects disable and re-enable
+    let live = LiveSnippets::try_new(&store).expect("compile");
+    assert_eq!(live.apply("sign off"), "Warmly,\nJoel");
+
+    assert!(store.set_enabled(&first.id, false));
+    live.reload(&store).expect("reload disabled");
+    assert_eq!(live.apply("sign off"), "sign off");
+    assert_eq!(live.apply("support email"), "hello@paperlove.cards");
+
+    assert!(store.remove_snippet(&second.id));
+    assert!(!store.remove_snippet("missing-id"));
+    live.reload(&store).expect("reload removed");
+    assert_eq!(live.pattern_count(), 0);
+}
+
+#[test]
+fn atomic_save_and_hardened_load_enforce_security_guards() {
+    let dir = unique_temp_dir("io");
+    let path = dir.join("snippets.json");
+
+    let mut store = SnippetStore::new();
+    store
+        .add_snippet("shipping address", "123 Main St\nBrooklyn, NY 11201")
+        .expect("add address");
+    store.save_atomic_json(&path).expect("save atomic json");
+
+    let loaded = SnippetStore::load_json(&path).expect("load json");
+    assert_eq!(loaded, store);
+
+    // Reject directory
+    let dir_err = SnippetStore::load_json(&dir).expect_err("directory must be rejected");
+    assert_eq!(dir_err.kind(), io::ErrorKind::InvalidInput);
+
+    // Reject oversized file
+    let big_path = dir.join("oversized.json");
+    let f = fs::File::create(&big_path).expect("create oversized");
+    f.set_len(MAX_SNIPPETS_BYTES + 1).expect("set len");
+    let size_err = SnippetStore::load_json(&big_path).expect_err("oversized must fail");
+    assert_eq!(size_err.kind(), io::ErrorKind::InvalidData);
+
+    // Reject symlink on Unix
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let link = dir.join("link.json");
+        symlink(&path, &link).expect("create symlink");
+        let load_err = SnippetStore::load_json(&link).expect_err("symlink load must fail");
+        assert_eq!(load_err.kind(), io::ErrorKind::InvalidInput);
+        let save_err = store
+            .save_atomic_json(&link)
+            .expect_err("symlink save must fail");
+        assert_eq!(save_err.kind(), io::ErrorKind::InvalidInput);
+
+        // Reject dangling symlink on both load and save
+        let dangling = dir.join("dangling.json");
+        symlink(dir.join("does-not-exist.json"), &dangling).expect("create dangling symlink");
+        let dangling_load =
+            SnippetStore::load_json(&dangling).expect_err("dangling symlink load must fail");
+        assert_eq!(dangling_load.kind(), io::ErrorKind::InvalidInput);
+        let dangling_save = store
+            .save_atomic_json(&dangling)
+            .expect_err("dangling symlink save must fail");
+        assert_eq!(dangling_save.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn leftmost_longest_falls_back_on_rejected_boundary_and_does_not_skip_nested_trigger() {
+    let mut store = SnippetStore::new();
+    store
+        .add_snippet("my email", "hello@paperlove.cards")
+        .expect("add short");
+    store
+        .add_snippet("my email address", "FULL_ADDR")
+        .expect("add long");
+    store.add_snippet("a b", "AB").expect("add a b");
+    store.add_snippet("b", "B_ONLY").expect("add b");
+
+    let live = LiveSnippets::try_new(&store).expect("compile");
+
+    // "my email address" fails right boundary on "addresses", so shorter "my email" must match.
+    let (out1, count1) = live.apply_with_stats("send to my email addresses");
+    assert_eq!(count1, 1);
+    assert_eq!(out1, "send to hello@paperlove.cards addresses");
+
+    // "a b" fails left boundary on "xa b", so advancing 1 char must still match "b".
+    let (out2, count2) = live.apply_with_stats("xa b");
+    assert_eq!(count2, 1);
+    assert_eq!(out2, "xa B_ONLY");
+}
+
+#[test]
+fn save_atomic_json_rejects_payload_exceeding_max_snippets_bytes() {
+    let dir = unique_temp_dir("oversized-save");
+    let path = dir.join("too-big.json");
+
+    let mut store = SnippetStore::new();
+    let max_body = "x".repeat(MAX_SNIPPET_EXPANSION_BYTES);
+    // 265 * 16 KiB > 4 MiB (MAX_SNIPPETS_BYTES)
+    for i in 0..265 {
+        store
+            .add_snippet(&format!("trigger-{i}"), &max_body)
+            .expect("add entry");
+    }
+
+    let err = store
+        .save_atomic_json(&path)
+        .expect_err("oversized save must be rejected");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert!(!path.exists(), "oversized file must not be written");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn load_json_rejects_invalid_hand_edited_entries() {
+    let dir = unique_temp_dir("invalid-load");
+    let oversized_trigger = "t".repeat(MAX_SNIPPET_TRIGGER_BYTES + 1);
+    let oversized_expansion = "e".repeat(MAX_SNIPPET_EXPANSION_BYTES + 1);
+
+    let cases: [(&str, String); 6] = [
+        (
+            "empty_trigger.json",
+            r#"{"entries":[{"id":"s1","trigger":"   ","expansion":"ok","enabled":true}]}"#
+                .to_string(),
+        ),
+        (
+            "empty_expansion.json",
+            r#"{"entries":[{"id":"s1","trigger":"hi","expansion":"","enabled":true}]}"#.to_string(),
+        ),
+        (
+            "oversized_trigger.json",
+            format!(
+                r#"{{"entries":[{{"id":"s1","trigger":"{oversized_trigger}","expansion":"ok","enabled":true}}]}}"#
+            ),
+        ),
+        (
+            "oversized_expansion.json",
+            format!(
+                r#"{{"entries":[{{"id":"s1","trigger":"hi","expansion":"{oversized_expansion}","enabled":true}}]}}"#
+            ),
+        ),
+        (
+            "duplicate_trigger.json",
+            r#"{"entries":[{"id":"s1","trigger":"Sign Off","expansion":"A","enabled":true},{"id":"s2","trigger":"sign off","expansion":"B","enabled":true}]}"#
+                .to_string(),
+        ),
+        (
+            "duplicate_id.json",
+            r#"{"entries":[{"id":"dup","trigger":"one","expansion":"A","enabled":true},{"id":"dup","trigger":"two","expansion":"B","enabled":true}]}"#
+                .to_string(),
+        ),
+    ];
+
+    for (name, body) in cases {
+        let p = dir.join(name);
+        fs::write(&p, body).expect("write fixture");
+        let err =
+            SnippetStore::load_json(&p).expect_err(&format!("fixture {name} must fail validation"));
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "case {name}");
+    }
+
+    // Empty id is also rejected
+    let empty_id_path = dir.join("empty_id.json");
+    fs::write(
+        &empty_id_path,
+        r#"{"entries":[{"id":"   ","trigger":"hi","expansion":"ok","enabled":true}]}"#,
+    )
+    .expect("write empty_id fixture");
+    let err = SnippetStore::load_json(&empty_id_path).expect_err("empty id must fail");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+    let _ = fs::remove_dir_all(&dir);
+}

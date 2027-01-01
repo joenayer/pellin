@@ -141,3 +141,37 @@ fn cleanup_sentence_capitalization_precedes_case_sensitive_dictionary_lookup() {
     );
     assert_eq!(cleaned_ci.text, "FerriteERP rocks.");
 }
+
+#[test]
+fn postprocess_with_snippets_expands_in_verbatim_and_ai_apps_after_dictionary() {
+    use pellin_core::postprocess::postprocess_transcript_with_snippets;
+    use pellin_core::snippets::{LiveSnippets, SnippetStore};
+
+    let live_dict = dictionary_with_pellin();
+    let mut snip_store = SnippetStore::new();
+    snip_store
+        .add_snippet("pellin repo", "https://github.com/joenayer/pellin")
+        .expect("add repo snippet");
+    snip_store
+        .add_snippet("sign off", "Best,\nJoel")
+        .expect("add sign off");
+    let live_snippets = LiveSnippets::try_new(&snip_store).expect("compile snippets");
+
+    // Dictionary turns "pell in" -> "Pellin", then snippet expands "Pellin repo" -> URL
+    // Even inside an AI app (cleanup blocked!), explicit user snippets still expand!
+    let out = postprocess_transcript_with_snippets(
+        "um check pell in repo please sign off",
+        &live_dict,
+        &live_snippets,
+        PostprocessOptions {
+            cleanup_opt_in: true,
+            target_is_ai_app: true,
+        },
+    );
+    assert!(!out.cleanup_applied);
+    assert_eq!(out.snippets_expanded, 2);
+    assert_eq!(
+        out.text,
+        "um check https://github.com/joenayer/pellin please Best,\nJoel"
+    );
+}
