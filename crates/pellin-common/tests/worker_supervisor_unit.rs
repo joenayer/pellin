@@ -386,6 +386,20 @@ fn read_bounded_json_rejects_symlink_dangling_symlink_directory_and_oversized() 
     .expect_err("oversized JSON must fail");
     assert_eq!(over_err.kind(), std::io::ErrorKind::InvalidData);
 
+    let big_path = dir.join("oversized.json");
+    std::fs::write(&big_path, vec![b' '; 2048]).unwrap();
+    let big_err =
+        pellin_common::take_lifecycle::read_bounded_json::<serde_json::Value>(&big_path, 1024)
+            .expect_err("file strictly larger than max_bytes must fail");
+    assert_eq!(big_err.kind(), std::io::ErrorKind::InvalidData);
+
+    let bad_json_path = dir.join("malformed.json");
+    std::fs::write(&bad_json_path, b"{not valid json").unwrap();
+    let bad_err =
+        pellin_common::take_lifecycle::read_bounded_json::<serde_json::Value>(&bad_json_path, 1024)
+            .expect_err("malformed JSON must fail");
+    assert_eq!(bad_err.kind(), std::io::ErrorKind::InvalidData);
+
     let dir_err = pellin_common::take_lifecycle::read_bounded_json::<serde_json::Value>(&dir, 1024)
         .expect_err("directory must fail");
     assert_eq!(dir_err.kind(), std::io::ErrorKind::InvalidInput);

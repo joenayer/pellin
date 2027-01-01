@@ -1,6 +1,6 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--delete-take`, `--prune-takes`, `--show-settings`, `--list-words`, `--export-words`,
-//! `--import-words`).
+//! `--import-words`, `--approve-word`, `--reject-word`).
 
 use std::env;
 use std::fs;
@@ -135,6 +135,40 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --import-words failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--approve-word" => {
+            match parse_word_id_cli_args(&args[1..], "--approve-word").and_then(
+                |(id, dict_path)| {
+                    let total = run_approve_word(&id, &dict_path)?;
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_word_review_json("approved_id", &id, total)
+                    ))
+                },
+            ) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --approve-word failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--reject-word" => {
+            match parse_word_id_cli_args(&args[1..], "--reject-word").and_then(|(id, dict_path)| {
+                let total = run_reject_word(&id, &dict_path)?;
+                write_stdout(&format!(
+                    "{}\n",
+                    format_word_review_json("rejected_id", &id, total)
+                ))
+            }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --reject-word failed: {err}");
                     process::exit(1);
                 }
             }
@@ -588,6 +622,95 @@ fn format_import_words_json(imported: usize, total_entries: usize, status: Entry
     format!(
         "{{\"imported\":{imported},\"total_entries\":{total_entries},\"status\":\"{}\"}}",
         entry_status_str(status)
+    )
+}
+
+fn parse_word_id_cli_args(args: &[String], cmd_name: &str) -> io::Result<(String, PathBuf)> {
+    let mut word_id: Option<String> = None;
+    let mut dict_path: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--dictionary" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "missing value for `--dictionary`",
+                ));
+            };
+            if val.trim().is_empty() || val.starts_with('-') {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("invalid value `{val}` for `--dictionary`"),
+                ));
+            }
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--dictionary=") {
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else if word_id.is_none() {
+            if arg.is_empty() || arg != arg.trim() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "word ID must not be empty or have surrounding whitespace",
+                ));
+            }
+            word_id = Some(arg.to_string());
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected extra argument `{arg}`"),
+            ));
+        }
+    }
+    let id = word_id.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("missing word ID for `{cmd_name}`"),
+        )
+    })?;
+    Ok((id, dict_path.unwrap_or_else(default_dictionary_path)))
+}
+
+fn run_approve_word(id: &str, dict_path: &Path) -> io::Result<usize> {
+    let mut store = DictionaryStore::load_json(dict_path)?;
+    if !store.approve(id) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no staged dictionary entry with id `{id}`"),
+        ));
+    }
+    CompiledDictionary::compile(store.entries())
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    store.save_atomic_json(dict_path)?;
+    Ok(store.entries().len())
+}
+
+fn run_reject_word(id: &str, dict_path: &Path) -> io::Result<usize> {
+    let mut store = DictionaryStore::load_json(dict_path)?;
+    if !store.reject(id) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no staged dictionary entry with id `{id}`"),
+        ));
+    }
+    CompiledDictionary::compile(store.entries())
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    store.save_atomic_json(dict_path)?;
+    Ok(store.entries().len())
+}
+
+fn format_word_review_json(id_field: &str, id: &str, total_entries: usize) -> String {
+    format!(
+        "{{\"{id_field}\":\"{}\",\"total_entries\":{total_entries}}}",
+        escape_json(id)
     )
 }
 

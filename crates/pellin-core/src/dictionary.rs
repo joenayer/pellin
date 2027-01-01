@@ -242,7 +242,10 @@ impl DictionaryStore {
         let file = File::open(path)?;
         let open_meta = file.metadata()?;
         verify_opened_dictionary_file(path, &meta, &open_meta, MAX_DICTIONARY_BYTES)?;
-        let mut bytes = Vec::new();
+        let cap = usize::try_from(open_meta.len())
+            .unwrap_or(0)
+            .min(MAX_DICTIONARY_BYTES as usize);
+        let mut bytes = Vec::with_capacity(cap);
         file.take(MAX_DICTIONARY_BYTES.saturating_add(1))
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_DICTIONARY_BYTES {
