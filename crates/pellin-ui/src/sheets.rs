@@ -143,6 +143,49 @@ impl PastDictationsModel {
             .filter(|r| r.status == TakeStatus::Orphaned && r.audio_available)
             .count()
     }
+
+    /// Filters cached rows in-memory newest-first by case-insensitive substring `query`
+    /// and optional [`TakeStatus`].
+    ///
+    /// Scope: intentionally matches only visible UI row fields (`display_text` and `take_id`);
+    /// use [`Self::search`] when full record-level matching across `raw_text`, `delivered_text`,
+    /// `last_error`, and `take_id` is needed.
+    #[must_use]
+    pub fn filter_rows(
+        &self,
+        query: &str,
+        status_filter: Option<TakeStatus>,
+    ) -> Vec<&DictationRow> {
+        let needle = query.trim().to_lowercase();
+        self.rows
+            .iter()
+            .filter(|row| {
+                if let Some(expected) = status_filter {
+                    if row.status != expected {
+                        return false;
+                    }
+                }
+                if needle.is_empty() {
+                    return true;
+                }
+                row.display_text.to_lowercase().contains(&needle)
+                    || row.take_id.to_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
+    /// Searches `store` directly newest-first via [`TakeStore::search_takes`] and projects
+    /// matching takes into [`DictationRow`] items.
+    pub fn search(
+        &self,
+        store: &TakeStore,
+        query: &str,
+        status_filter: Option<TakeStatus>,
+        limit: Option<usize>,
+    ) -> io::Result<Vec<DictationRow>> {
+        let records = store.search_takes(query, status_filter, limit)?;
+        Ok(records.into_iter().map(DictationRow::from_record).collect())
+    }
 }
 
 /// View-model for the `My words` dictionary manager sheet (ADR-003).

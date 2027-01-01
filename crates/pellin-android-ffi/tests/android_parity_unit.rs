@@ -1064,3 +1064,66 @@ fn android_settings_and_take_bridge_custom_verbatim_apps_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_take_bridge_search_past_dictations_json_parity() {
+    let dir = temp_dir("android_search_takes");
+    let takes = pellin_android_ffi::take_bridge::AndroidTakeBridge::open(&dir).expect("open takes");
+
+    let r1 = takes
+        .commit_pcm16_mono_audio("take_alpha", SAMPLE_RATE, &[0, 400, -400])
+        .expect("commit alpha");
+    takes
+        .mark_delivered(
+            &r1.take_id,
+            "deploy alpha build".to_string(),
+            "Deploy Alpha Build".to_string(),
+        )
+        .expect("deliver alpha");
+
+    let r2 = takes
+        .commit_pcm16_mono_audio("take_beta", SAMPLE_RATE, &[0, 400, -400])
+        .expect("commit beta");
+    takes
+        .mark_orphaned(&r2.take_id, "alpha interrupted".to_string())
+        .expect("orphan beta");
+
+    let json = takes
+        .search_past_dictations_json(
+            "ALPHA",
+            Some(pellin_common::take_lifecycle::TakeStatus::Delivered),
+            Some(5),
+        )
+        .expect("search_past_dictations_json");
+    assert!(json.contains("take_alpha"), "got {json}");
+    assert!(json.contains("Paste again"), "got {json}");
+    assert!(!json.contains("take_beta"), "got {json}");
+    assert!(!json.contains("Deliver"), "must never emit Deliver");
+
+    let all_alpha = takes
+        .search_past_dictations_json("alpha", None, Some(1))
+        .expect("search limit 1");
+    let parsed: serde_json::Value = serde_json::from_str(&all_alpha).expect("valid json");
+    assert_eq!(parsed.as_array().unwrap().len(), 1);
+
+    let orphaned_json = takes
+        .search_past_dictations_json(
+            "alpha",
+            Some(pellin_common::take_lifecycle::TakeStatus::Orphaned),
+            None,
+        )
+        .expect("search orphaned");
+    assert!(orphaned_json.contains("take_beta"), "got {orphaned_json}");
+    assert!(orphaned_json.contains("Try again"), "got {orphaned_json}");
+    assert!(
+        !orphaned_json.contains("Deliver"),
+        "must never emit Deliver"
+    );
+
+    let empty_json = takes
+        .search_past_dictations_json("alpha", None, Some(0))
+        .expect("search limit 0");
+    assert_eq!(empty_json, "[]");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

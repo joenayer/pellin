@@ -3577,3 +3577,85 @@ fn cli_update_settings_and_postprocess_custom_verbatim_apps_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_search_takes_filters_by_query_status_limit_and_dash_terminator() {
+    let dir = unique_temp_dir("cli_search_takes");
+    let takes_dir = dir.join("takes");
+    let store = pellin_common::take_lifecycle::TakeStore::new(&takes_dir).expect("new store");
+    let wav = vec![0u8; pellin_common::take_lifecycle::MIN_WAV_BYTES];
+
+    store.begin_recording("take_1").unwrap();
+    store.commit_audio("take_1", &wav).unwrap();
+    store
+        .mark_delivered(
+            "take_1",
+            "run cargo --release now".to_string(),
+            "Run cargo --release now.".to_string(),
+        )
+        .unwrap();
+
+    store.begin_recording("take_2").unwrap();
+    store.commit_audio("take_2", &wav).unwrap();
+    store
+        .mark_orphaned("take_2", "cargo decode interrupted".to_string())
+        .unwrap();
+
+    // 1. Search by query + --status delivered
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--search-takes",
+            "CARGO",
+            "--status",
+            "delivered",
+            "--takes-dir",
+        ])
+        .arg(&takes_dir)
+        .output()
+        .expect("run --search-takes");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("take_1"), "got {stdout}");
+    assert!(!stdout.contains("take_2"), "got {stdout}");
+
+    // 2. Search with -- terminator for dash-prefixed query ("--release")
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--search-takes", "--takes-dir"])
+        .arg(&takes_dir)
+        .args(["--", "--release"])
+        .output()
+        .expect("run --search-takes -- --release");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("take_1"), "got {stdout}");
+    assert!(!stdout.contains("take_2"), "got {stdout}");
+
+    // 3. Status-only + --limit=1
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--search-takes", "--limit=1", "--takes-dir"])
+        .arg(&takes_dir)
+        .output()
+        .expect("run --search-takes --limit=1");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let count = stdout.matches("\"take_id\"").count();
+    assert_eq!(count, 1, "expected 1 take, got {stdout}");
+
+    // 4. Reject invalid --status
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--search-takes", "--status", "bogus", "--takes-dir"])
+        .arg(&takes_dir)
+        .output()
+        .expect("run --search-takes invalid status");
+    assert!(!out.status.success());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

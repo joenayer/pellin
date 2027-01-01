@@ -133,6 +133,21 @@ pub enum TakeStatus {
     Failed,
 }
 
+impl TakeStatus {
+    /// Parses a snake_case status token case-insensitively (trims whitespace).
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "recording" => Some(Self::Recording),
+            "pending_decode" => Some(Self::PendingDecode),
+            "delivered" => Some(Self::Delivered),
+            "orphaned" => Some(Self::Orphaned),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
 /// Durable metadata record for a dictation take.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TakeRecord {
@@ -315,6 +330,49 @@ impl TakeStore {
             .into_iter()
             .filter(|r| r.status == TakeStatus::Orphaned)
             .collect())
+    }
+
+    /// Searches all valid takes newest-first, optionally filtering by case-insensitive
+    /// substring `query` (matching `delivered_text`, `raw_text`, `take_id`, or `last_error`),
+    /// optional [`TakeStatus`], and optional `limit`.
+    pub fn search_takes(
+        &self,
+        query: &str,
+        status_filter: Option<TakeStatus>,
+        limit: Option<usize>,
+    ) -> io::Result<Vec<TakeRecord>> {
+        let records = self.list_all()?;
+        if limit == Some(0) {
+            return Ok(Vec::new());
+        }
+        let needle = query.trim().to_lowercase();
+        let filtered = records.into_iter().filter(|rec| {
+            if let Some(expected) = status_filter {
+                if rec.status != expected {
+                    return false;
+                }
+            }
+            if needle.is_empty() {
+                return true;
+            }
+            rec.delivered_text
+                .as_deref()
+                .is_some_and(|s| s.to_lowercase().contains(&needle))
+                || rec
+                    .raw_text
+                    .as_deref()
+                    .is_some_and(|s| s.to_lowercase().contains(&needle))
+                || rec.take_id.to_lowercase().contains(&needle)
+                || rec
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|s| s.to_lowercase().contains(&needle))
+        });
+        let out: Vec<TakeRecord> = match limit {
+            Some(max) => filtered.take(max).collect(),
+            None => filtered.collect(),
+        };
+        Ok(out)
     }
 
     /// Safely deletes a single `Delivered`, `Orphaned`, or `Failed` take (both `.wav` and `.json`),
@@ -768,6 +826,90 @@ mod tests {
         let same_open = File::open(&file_a).unwrap().metadata().unwrap();
         verify_opened_json_file(&file_a, &pre_meta, &same_open, 1024)
             .expect("matching inode must succeed");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_takes_filters_case_insensitively_by_query_status_and_limit() {
+        let dir = std::env::temp_dir().join(format!(
+            "pellin_search_takes_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = TakeStore::new(&dir).expect("new TakeStore");
+        let wav = vec![0u8; MIN_WAV_BYTES];
+
+        store.begin_recording("take_01").unwrap();
+        store.commit_audio("take_01", &wav).unwrap();
+        store
+            .mark_delivered(
+                "take_01",
+                "raw invoice alpha".to_string(),
+                "Shipped Invoice Alpha".to_string(),
+            )
+            .unwrap();
+
+        store.begin_recording("take_02").unwrap();
+        store.commit_audio("take_02", &wav).unwrap();
+        store
+            .mark_orphaned(
+                "take_02",
+                "worker crashed during invoice decode".to_string(),
+            )
+            .unwrap();
+
+        store.begin_recording("take_03").unwrap();
+        store.commit_audio("take_03", &wav).unwrap();
+        store
+            .mark_delivered(
+                "take_03",
+                "quarterly roadmap".to_string(),
+                "Quarterly Roadmap".to_string(),
+            )
+            .unwrap();
+
+        // Case-insensitive query matches delivered_text, raw_text, take_id, and last_error
+        let invoice_hits = store.search_takes("INVOICE", None, None).unwrap();
+        assert_eq!(invoice_hits.len(), 2);
+        let ids: Vec<&str> = invoice_hits.iter().map(|r| r.take_id.as_str()).collect();
+        assert!(ids.contains(&"take_01"));
+        assert!(ids.contains(&"take_02"));
+
+        // Combined query + status filter
+        let orphaned_hits = store
+            .search_takes("invoice", Some(TakeStatus::Orphaned), None)
+            .unwrap();
+        assert_eq!(orphaned_hits.len(), 1);
+        assert_eq!(orphaned_hits[0].take_id, "take_02");
+
+        // Status-only filter + limit
+        let delivered_one = store
+            .search_takes("", Some(TakeStatus::Delivered), Some(1))
+            .unwrap();
+        assert_eq!(delivered_one.len(), 1);
+
+        // Limit 0 returns empty
+        let none = store.search_takes("", None, Some(0)).unwrap();
+        assert!(none.is_empty());
+
+        // TakeStatus::parse_str parity
+        assert_eq!(
+            TakeStatus::parse_str("delivered"),
+            Some(TakeStatus::Delivered)
+        );
+        assert_eq!(
+            TakeStatus::parse_str("ORPHANED"),
+            Some(TakeStatus::Orphaned)
+        );
+        assert_eq!(
+            TakeStatus::parse_str("pending_decode"),
+            Some(TakeStatus::PendingDecode)
+        );
+        assert_eq!(TakeStatus::parse_str("invalid"), None);
 
         let _ = fs::remove_dir_all(&dir);
     }
