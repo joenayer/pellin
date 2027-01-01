@@ -16,8 +16,8 @@ use pellin_common::take_lifecycle::{
 };
 use pellin_core::decode::list_engine_availability;
 use pellin_core::dictionary::{
-    CompiledDictionary, DictionaryEntry, DictionaryStore, EntrySource, EntryStatus, LiveDictionary,
-    MAX_DICTIONARY_BYTES,
+    CompiledDictionary, DictionaryEntry, DictionaryStore, EditSuggestion, EntrySource, EntryStatus,
+    LiveDictionary, MAX_DICTIONARY_BYTES,
 };
 use pellin_core::postprocess::{postprocess_transcript_with_snippets, PostprocessOptions};
 use pellin_core::snippets::LiveSnippets;
@@ -243,6 +243,19 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --reject-word failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--record-edit" => {
+            match parse_record_edit_cli_args(&args[1..])
+                .and_then(run_record_edit)
+                .and_then(|report| write_stdout(&format!("{}\n", format_record_edit_json(&report))))
+            {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --record-edit failed: {err}");
                     process::exit(1);
                 }
             }
@@ -1332,6 +1345,158 @@ fn format_word_review_json(id_field: &str, id: &str, total_entries: usize) -> St
         "{{\"{id_field}\":\"{}\",\"total_entries\":{total_entries}}}",
         escape_json(id)
     )
+}
+
+#[derive(Debug)]
+struct RecordEditArgs {
+    dictated: String,
+    edited: String,
+    dict_path: PathBuf,
+    dry_run: bool,
+}
+
+#[derive(Debug)]
+struct RecordEditReport {
+    dry_run: bool,
+    staged_ids: Vec<String>,
+    suggestions: Vec<EditSuggestion>,
+}
+
+fn assign_non_empty_text_flag(slot: &mut Option<String>, flag: &str, val: &str) -> io::Result<()> {
+    if val.trim().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("`{flag}` must not be empty"),
+        ));
+    }
+    assign_unique_value(slot, flag, val.to_string())
+}
+
+fn parse_record_edit_cli_args(args: &[String]) -> io::Result<RecordEditArgs> {
+    let mut dictated: Option<String> = None;
+    let mut edited: Option<String> = None;
+    let mut dict_path: Option<PathBuf> = None;
+    let mut dry_run = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--dictated" {
+            let val = next_flag_value(args, i, "--dictated")?;
+            assign_non_empty_text_flag(&mut dictated, "--dictated", val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--dictated=") {
+            assign_non_empty_text_flag(&mut dictated, "--dictated", val)?;
+            i += 1;
+        } else if arg == "--edited" {
+            let val = next_flag_value(args, i, "--edited")?;
+            assign_non_empty_text_flag(&mut edited, "--edited", val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--edited=") {
+            assign_non_empty_text_flag(&mut edited, "--edited", val)?;
+            i += 1;
+        } else if arg == "--dictionary" {
+            let val = next_flag_path(args, i, "--dictionary", "file")?;
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--dictionary=") {
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 1;
+        } else if arg == "--dry-run" {
+            if dry_run {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "duplicate `--dry-run` flag",
+                ));
+            }
+            dry_run = true;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected positional argument `{arg}`"),
+            ));
+        }
+    }
+
+    let dictated = dictated.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "missing required `--dictated` flag for `--record-edit`",
+        )
+    })?;
+    let edited = edited.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "missing required `--edited` flag for `--record-edit`",
+        )
+    })?;
+
+    Ok(RecordEditArgs {
+        dictated,
+        edited,
+        dict_path: dict_path.unwrap_or_else(default_dictionary_path),
+        dry_run,
+    })
+}
+
+fn run_record_edit(spec: RecordEditArgs) -> io::Result<RecordEditReport> {
+    let mut store = match DictionaryStore::load_json(&spec.dict_path) {
+        Ok(store) => store,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DictionaryStore::new(),
+        Err(err) => return Err(err),
+    };
+    let suggestions = store.preview_suggestions_from_edit(&spec.dictated, &spec.edited);
+    if spec.dry_run || suggestions.is_empty() {
+        return Ok(RecordEditReport {
+            dry_run: spec.dry_run,
+            staged_ids: Vec::new(),
+            suggestions,
+        });
+    }
+    let staged_ids = store.stage_suggestions(suggestions.clone());
+    if !staged_ids.is_empty() {
+        CompiledDictionary::compile(store.entries())
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+        store.save_atomic_json(&spec.dict_path)?;
+    }
+    Ok(RecordEditReport {
+        dry_run: false,
+        staged_ids,
+        suggestions,
+    })
+}
+
+fn format_record_edit_json(report: &RecordEditReport) -> String {
+    let mut out = String::from("{\"dry_run\":");
+    out.push_str(if report.dry_run { "true" } else { "false" });
+    out.push_str(",\"staged_ids\":[");
+    for (idx, id) in report.staged_ids.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        out.push_str(&escape_json(id));
+        out.push('"');
+    }
+    out.push_str("],\"suggestions\":[");
+    for (idx, item) in report.suggestions.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"spoken\":\"");
+        out.push_str(&escape_json(&item.spoken));
+        out.push_str("\",\"written\":\"");
+        out.push_str(&escape_json(&item.written));
+        out.push_str("\"}");
+    }
+    out.push_str("]}");
+    out
 }
 
 #[derive(Debug, Default)]

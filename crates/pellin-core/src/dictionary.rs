@@ -169,6 +169,35 @@ impl DictionaryStore {
         self.entries.len() < before
     }
 
+    /// Pure read-only preview of novel candidate replacements inferred from a user's
+    /// post-dictation edit, excluding any candidate whose ASCII-lowercased `spoken` form
+    /// already exists in either `Active` or `Staged` entries.
+    #[must_use]
+    pub fn preview_suggestions_from_edit(
+        &self,
+        dictated: &str,
+        edited: &str,
+    ) -> Vec<EditSuggestion> {
+        let suggestions = suggest_candidates_from_edit(dictated, edited);
+        if suggestions.is_empty() {
+            return Vec::new();
+        }
+        let mut seen_spoken: HashSet<String> = self
+            .entries
+            .iter()
+            .flat_map(|e| e.spoken.iter().map(|sp| sp.trim().to_ascii_lowercase()))
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        suggestions
+            .into_iter()
+            .filter(|suggestion| {
+                let key = suggestion.spoken.trim().to_ascii_lowercase();
+                !key.is_empty() && seen_spoken.insert(key)
+            })
+            .collect()
+    }
+
     /// Extracts candidate replacements from a user's post-dictation edit and stages
     /// novel entries as `EntryStatus::Staged` with `EntrySource::Suggested`.
     ///
@@ -176,7 +205,7 @@ impl DictionaryStore {
     /// either `Active` or `Staged` entries, and never activates rules automatically
     /// (ADR-003 sovereignty). Returns the IDs of newly staged entries.
     pub fn stage_suggestions_from_edit(&mut self, dictated: &str, edited: &str) -> Vec<String> {
-        let suggestions = suggest_candidates_from_edit(dictated, edited);
+        let suggestions = self.preview_suggestions_from_edit(dictated, edited);
         self.stage_suggestions(suggestions)
     }
 
