@@ -1,7 +1,7 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--delete-take`, `--prune-takes`, `--show-settings`, `--update-settings`, `--list-words`,
 //! `--export-words`, `--import-words`, `--add-word`, `--approve-word`, `--reject-word`,
-//! `--enable-word`, `--disable-word`, `--remove-word`).
+//! `--enable-word`, `--disable-word`, `--remove-word`, `--postprocess`).
 
 use std::env;
 use std::fs;
@@ -15,9 +15,11 @@ use pellin_common::take_lifecycle::{
 };
 use pellin_core::decode::list_engine_availability;
 use pellin_core::dictionary::{
-    CompiledDictionary, DictionaryEntry, DictionaryStore, EntrySource, EntryStatus,
+    CompiledDictionary, DictionaryEntry, DictionaryStore, EntrySource, EntryStatus, LiveDictionary,
     MAX_DICTIONARY_BYTES,
 };
+use pellin_core::postprocess::{postprocess_transcript, PostprocessOptions};
+use pellin_core::target_app::TargetAppContext;
 use pellin_ui::sheets::{AsrEngineChoice, SettingsModel};
 
 /// Attempts to dispatch a non-worker CLI subcommand.
@@ -262,6 +264,19 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --remove-word failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--postprocess" => {
+            match parse_postprocess_cli_args(&args[1..])
+                .and_then(run_postprocess)
+                .and_then(|report| write_stdout(&format!("{}\n", format_postprocess_json(&report))))
+            {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --postprocess failed: {err}");
                     process::exit(1);
                 }
             }
@@ -1296,6 +1311,184 @@ fn run_update_settings(settings_path: &Path, update: SettingsUpdate) -> io::Resu
     }
     settings.save_atomic(settings_path)?;
     Ok(settings)
+}
+
+struct PostprocessArgs {
+    text: String,
+    dict_path: Option<PathBuf>,
+    settings_path: Option<PathBuf>,
+    cleanup_override: Option<bool>,
+    app_id: Option<String>,
+    window_title: Option<String>,
+}
+
+struct PostprocessCliReport {
+    text: String,
+    cleanup_opt_in: bool,
+    target_is_ai_app: bool,
+    cleanup_applied: bool,
+    active_rules: usize,
+}
+
+fn parse_non_empty_text_flag(flag: &str, raw: &str) -> io::Result<String> {
+    if raw.chars().any(char::is_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("`{flag}` must not contain control characters"),
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("`{flag}` must not be empty"),
+        ));
+    }
+    if trimmed.starts_with('-') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid value `{raw}` for `{flag}`"),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn parse_postprocess_cli_args(args: &[String]) -> io::Result<PostprocessArgs> {
+    let mut text: Option<String> = None;
+    let mut dict_path: Option<PathBuf> = None;
+    let mut settings_path: Option<PathBuf> = None;
+    let mut cleanup_override: Option<bool> = None;
+    let mut app_id: Option<String> = None;
+    let mut window_title: Option<String> = None;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--dictionary" {
+            let val = next_flag_path(args, i, "--dictionary", "file")?;
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--dictionary=") {
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 1;
+        } else if arg == "--settings" {
+            let val = next_flag_path(args, i, "--settings", "file")?;
+            assign_unique_path(&mut settings_path, "--settings", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--settings=") {
+            assign_unique_path(&mut settings_path, "--settings", val, "file")?;
+            i += 1;
+        } else if arg == "--cleanup" {
+            let val = next_flag_value(args, i, "--cleanup")?;
+            assign_unique_value(
+                &mut cleanup_override,
+                "--cleanup",
+                parse_bool_flag("--cleanup", val)?,
+            )?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--cleanup=") {
+            assign_unique_value(
+                &mut cleanup_override,
+                "--cleanup",
+                parse_bool_flag("--cleanup", val)?,
+            )?;
+            i += 1;
+        } else if arg == "--app-id" {
+            let val = next_flag_value(args, i, "--app-id")?;
+            assign_unique_value(
+                &mut app_id,
+                "--app-id",
+                parse_non_empty_text_flag("--app-id", val)?,
+            )?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--app-id=") {
+            assign_unique_value(
+                &mut app_id,
+                "--app-id",
+                parse_non_empty_text_flag("--app-id", val)?,
+            )?;
+            i += 1;
+        } else if arg == "--window-title" {
+            let val = next_flag_value(args, i, "--window-title")?;
+            assign_unique_value(
+                &mut window_title,
+                "--window-title",
+                parse_non_empty_text_flag("--window-title", val)?,
+            )?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--window-title=") {
+            assign_unique_value(
+                &mut window_title,
+                "--window-title",
+                parse_non_empty_text_flag("--window-title", val)?,
+            )?;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else if text.is_none() {
+            text = Some(arg.to_string());
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected extra argument `{arg}`"),
+            ));
+        }
+    }
+
+    let text = text.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "missing input text for `--postprocess`",
+        )
+    })?;
+    Ok(PostprocessArgs {
+        text,
+        dict_path,
+        settings_path,
+        cleanup_override,
+        app_id,
+        window_title,
+    })
+}
+
+fn run_postprocess(spec: PostprocessArgs) -> io::Result<PostprocessCliReport> {
+    let store = run_list_words(spec.dict_path.as_deref())?;
+    let live_dict = LiveDictionary::try_new(&store)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    let base_cleanup = match spec.settings_path.as_deref() {
+        Some(path) => run_show_settings(Some(path))?.cleanup_opt_in,
+        None if spec.cleanup_override.is_some() => false,
+        None => run_show_settings(None)?.cleanup_opt_in,
+    };
+    let cleanup_opt_in = spec.cleanup_override.unwrap_or(base_cleanup);
+    let target = TargetAppContext::desktop(spec.app_id.as_deref(), spec.window_title.as_deref());
+    let opts = PostprocessOptions::for_target_app(cleanup_opt_in, &target);
+    let output = postprocess_transcript(&spec.text, &live_dict, opts);
+    Ok(PostprocessCliReport {
+        text: output.text,
+        cleanup_opt_in: opts.cleanup_opt_in,
+        target_is_ai_app: opts.target_is_ai_app,
+        cleanup_applied: output.cleanup_applied,
+        active_rules: live_dict.rule_count(),
+    })
+}
+
+fn format_postprocess_json(report: &PostprocessCliReport) -> String {
+    let PostprocessCliReport {
+        text,
+        cleanup_opt_in,
+        target_is_ai_app,
+        cleanup_applied,
+        active_rules,
+    } = report;
+    format!(
+        "{{\"text\":\"{}\",\"cleanup_opt_in\":{cleanup_opt_in},\"target_is_ai_app\":{target_is_ai_app},\"cleanup_applied\":{cleanup_applied},\"active_rules\":{active_rules}}}",
+        escape_json(text)
+    )
 }
 
 fn run_list_words(dict_path: Option<&Path>) -> io::Result<DictionaryStore> {
