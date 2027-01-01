@@ -37,8 +37,8 @@ android {
         applicationId = "com.flowdictation.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 37
-        versionName = "2.3.27"
+        versionCode = 38
+        versionName = "2.3.28"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resValue("string", "app_name", appDisplayName)
         buildConfigField("String", "APP_NAME", "\"$appDisplayName\"")
