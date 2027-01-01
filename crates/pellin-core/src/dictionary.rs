@@ -18,6 +18,21 @@ use std::sync::Arc;
 
 /// Upper bound for persisted `dictionary.json` reads (4 MiB).
 pub const MAX_DICTIONARY_BYTES: u64 = 4 * 1024 * 1024;
+/// Upper bound on input byte length analyzed by [`suggest_candidates_from_edit`].
+pub const MAX_EDIT_SUGGESTION_BYTES: usize = 8 * 1024;
+/// Upper bound on whitespace-delimited tokens per side for LCS edit alignment.
+pub const MAX_EDIT_SUGGESTION_TOKENS: usize = 256;
+/// Maximum contiguous replaced token span per side treated as a dictionary candidate.
+pub const MAX_EDIT_HUNK_TOKENS: usize = 3;
+
+/// A candidate spoken -> written replacement inferred from a user's post-dictation edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditSuggestion {
+    /// Spoken surface form observed in the original transcript.
+    pub spoken: String,
+    /// Written form the user edited the transcript to.
+    pub written: String,
+}
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError, MatchKind};
 use arc_swap::ArcSwap;
@@ -152,6 +167,40 @@ impl DictionaryStore {
         let before = self.entries.len();
         self.entries.retain(|e| e.id != id);
         self.entries.len() < before
+    }
+
+    /// Extracts candidate replacements from a user's post-dictation edit and stages
+    /// novel entries as `EntryStatus::Staged` with `EntrySource::Suggested`.
+    ///
+    /// Skips any candidate whose ASCII-lowercased `spoken` form already exists in
+    /// either `Active` or `Staged` entries, and never activates rules automatically
+    /// (ADR-003 sovereignty). Returns the IDs of newly staged entries.
+    pub fn stage_suggestions_from_edit(&mut self, dictated: &str, edited: &str) -> Vec<String> {
+        let suggestions = suggest_candidates_from_edit(dictated, edited);
+        if suggestions.is_empty() {
+            return Vec::new();
+        }
+        let mut seen_spoken: HashSet<String> = self
+            .entries
+            .iter()
+            .flat_map(|e| e.spoken.iter().map(|sp| sp.trim().to_ascii_lowercase()))
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let mut staged_ids = Vec::new();
+        for suggestion in suggestions {
+            let key = suggestion.spoken.trim().to_ascii_lowercase();
+            if key.is_empty() || !seen_spoken.insert(key) {
+                continue;
+            }
+            let id = self.stage_candidate(
+                vec![suggestion.spoken],
+                suggestion.written,
+                EntrySource::Suggested,
+            );
+            staged_ids.push(id);
+        }
+        staged_ids
     }
 
     /// Persists the store atomically via exclusive sibling temp file + `sync_all` + rename.
@@ -658,6 +707,108 @@ fn verify_opened_dictionary_file(
         ));
     }
     Ok(())
+}
+
+/// Deterministically extracts bounded spoken -> written replacement candidates from a
+/// user's post-dictation edit using exact-token LCS alignment.
+///
+/// Filters out punctuation-only edits, pure insertions/deletions, numeric-only tokens
+/// (ADR-004), single-character spoken tokens, whole-sentence rewrites (> 3 tokens per
+/// replaced hunk), and oversized inputs (> [`MAX_EDIT_SUGGESTION_BYTES`] bytes or >
+/// [`MAX_EDIT_SUGGESTION_TOKENS`] tokens per side). Deduplicates by ASCII-lowercased
+/// `spoken` key (keep-first).
+#[must_use]
+pub fn suggest_candidates_from_edit(dictated: &str, edited: &str) -> Vec<EditSuggestion> {
+    if dictated == edited
+        || dictated.len() > MAX_EDIT_SUGGESTION_BYTES
+        || edited.len() > MAX_EDIT_SUGGESTION_BYTES
+    {
+        return Vec::new();
+    }
+
+    let orig = tokenize_for_edit_diff(dictated);
+    let edit = tokenize_for_edit_diff(edited);
+    if orig.is_empty()
+        || edit.is_empty()
+        || orig.len() > MAX_EDIT_SUGGESTION_TOKENS
+        || edit.len() > MAX_EDIT_SUGGESTION_TOKENS
+    {
+        return Vec::new();
+    }
+
+    let n = orig.len();
+    let m = edit.len();
+    let stride = m + 1;
+    let mut dp = vec![0u16; (n + 1) * stride];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i * stride + j] = if orig[i] == edit[j] {
+                dp[(i + 1) * stride + (j + 1)] + 1
+            } else {
+                dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
+            };
+        }
+    }
+
+    let mut anchors: Vec<(usize, usize)> = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < n && j < m {
+        if orig[i] == edit[j] {
+            anchors.push((i, j));
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    anchors.push((n, m));
+
+    let mut out = Vec::new();
+    let mut seen_spoken: HashSet<String> = HashSet::new();
+    let (mut prev_i, mut prev_j) = (0usize, 0usize);
+
+    for (anchor_i, anchor_j) in anchors {
+        let orig_span = &orig[prev_i..anchor_i];
+        let edit_span = &edit[prev_j..anchor_j];
+        if !orig_span.is_empty()
+            && !edit_span.is_empty()
+            && orig_span.len() <= MAX_EDIT_HUNK_TOKENS
+            && edit_span.len() <= MAX_EDIT_HUNK_TOKENS
+        {
+            let spoken = orig_span.join(" ");
+            let written = edit_span.join(" ");
+            if spoken != written
+                && spoken.chars().count() >= 2
+                && !is_numeric_only(&spoken)
+                && !is_numeric_only(&written)
+                && seen_spoken.insert(spoken.to_ascii_lowercase())
+            {
+                out.push(EditSuggestion { spoken, written });
+            }
+        }
+        prev_i = anchor_i.saturating_add(1);
+        prev_j = anchor_j.saturating_add(1);
+    }
+
+    out
+}
+
+fn tokenize_for_edit_diff(text: &str) -> Vec<&str> {
+    text.split_whitespace()
+        .map(trim_edge_punct)
+        .filter(|tok| !tok.is_empty())
+        .collect()
+}
+
+fn trim_edge_punct(token: &str) -> &str {
+    let trimmed_start = token.trim_start_matches(|c: char| !c.is_alphanumeric());
+    trimmed_start.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '#' && c != '+')
+}
+
+fn is_numeric_only(s: &str) -> bool {
+    s.chars().any(|c| c.is_ascii_digit()) && !s.chars().any(char::is_alphabetic)
 }
 
 #[cfg(test)]

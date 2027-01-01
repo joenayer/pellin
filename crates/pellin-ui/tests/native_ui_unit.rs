@@ -770,3 +770,55 @@ fn my_words_set_entry_enabled_toggles_active_and_staged_entries_atomically() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn my_words_record_user_edit_stages_atomically_without_activating() {
+    let dir = unique_temp_dir("my_words_record_edit");
+    let dict_path = dir.join("dictionary.json");
+    let live = Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty live"));
+    let mut model = MyWordsModel::load_or_new(&dict_path, Arc::clone(&live)).expect("init");
+
+    let ids = model
+        .record_user_edit("open claud and eleven labs", "open Claude and ElevenLabs")
+        .expect("record edit");
+    assert_eq!(ids.len(), 2);
+    assert_eq!(model.staged_entries().len(), 2);
+    assert!(model.active_entries().is_empty());
+    assert_eq!(model.active_rule_count(), 0);
+    assert_eq!(
+        live.apply("open claud and eleven labs"),
+        "open claud and eleven labs"
+    );
+
+    // Re-running same edit or punctuation-only edit stages nothing.
+    assert!(model
+        .record_user_edit("open claud and eleven labs", "open Claude and ElevenLabs")
+        .expect("repeat edit")
+        .is_empty());
+    assert!(model
+        .record_user_edit("hello world", "hello, world!")
+        .expect("punct edit")
+        .is_empty());
+
+    // Reload from disk verifies staged Suggested persistence without live activation.
+    let reloaded_live =
+        Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty live"));
+    let mut reloaded =
+        MyWordsModel::load_or_new(&dict_path, Arc::clone(&reloaded_live)).expect("reload");
+    assert_eq!(reloaded.staged_entries().len(), 2);
+    assert!(reloaded
+        .staged_entries()
+        .iter()
+        .all(|e| e.source == pellin_core::dictionary::EntrySource::Suggested));
+    assert_eq!(reloaded.active_rule_count(), 0);
+
+    // Explicit user approval activates only the approved entry.
+    reloaded.approve_staged(&ids[0]).expect("approve first");
+    assert_eq!(reloaded.active_rule_count(), 1);
+    assert_eq!(
+        reloaded_live.apply("open claud and eleven labs"),
+        "open Claude and eleven labs"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
