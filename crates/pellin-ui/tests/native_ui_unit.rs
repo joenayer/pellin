@@ -698,3 +698,75 @@ fn my_words_load_or_new_rejects_directory_and_dangling_unix_symlink() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn my_words_set_entry_enabled_toggles_active_and_staged_entries_atomically() {
+    let dir = unique_temp_dir("my_words_toggle");
+    let dict_path = dir.join("dictionary.json");
+    let live = Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty live"));
+    let mut model = MyWordsModel::load_or_new(&dict_path, Arc::clone(&live)).expect("init");
+
+    assert_eq!(model.active_rule_count(), 0);
+
+    let active_id = model
+        .stage_candidate("veeqo", "Veeqo", false, true)
+        .expect("stage active");
+    model.approve_staged(&active_id).expect("approve active");
+    let staged_id = model
+        .stage_candidate("kling", "Kling", false, true)
+        .expect("stage second");
+
+    assert_eq!(model.active_rule_count(), 1);
+    assert_eq!(live.apply("open veeqo"), "open Veeqo");
+
+    // Disable active entry -> live dictionary reloads immediately and disk persists.
+    model
+        .set_entry_enabled(&active_id, false)
+        .expect("disable active");
+    assert_eq!(model.active_entries().len(), 1);
+    assert!(!model.active_entries()[0].enabled);
+    assert_eq!(model.active_rule_count(), 0);
+    assert_eq!(live.apply("open veeqo"), "open veeqo");
+
+    // Disable staged entry -> stays Staged without activating.
+    model
+        .set_entry_enabled(&staged_id, false)
+        .expect("disable staged");
+    assert_eq!(model.staged_entries().len(), 1);
+    assert!(!model.staged_entries()[0].enabled);
+    assert_eq!(model.active_rule_count(), 0);
+
+    // Reload from disk verifies persistence of both disabled states.
+    let reloaded_live =
+        Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty live"));
+    let mut reloaded =
+        MyWordsModel::load_or_new(&dict_path, Arc::clone(&reloaded_live)).expect("reload");
+    assert_eq!(reloaded.active_rule_count(), 0);
+    assert_eq!(reloaded_live.apply("open veeqo"), "open veeqo");
+    assert_eq!(reloaded.staged_entries().len(), 1);
+    assert!(!reloaded.staged_entries()[0].enabled);
+
+    // Re-enable active entry -> hot-reloads immediately.
+    reloaded
+        .set_entry_enabled(&active_id, true)
+        .expect("re-enable active");
+    assert_eq!(reloaded.active_rule_count(), 1);
+    assert_eq!(reloaded_live.apply("open veeqo"), "open Veeqo");
+
+    // Re-enable staged entry -> stays Staged without activating in live dictionary.
+    reloaded
+        .set_entry_enabled(&staged_id, true)
+        .expect("re-enable staged");
+    assert_eq!(reloaded.staged_entries().len(), 1);
+    assert!(reloaded.staged_entries()[0].enabled);
+    assert_eq!(reloaded.active_rule_count(), 1);
+    assert_eq!(reloaded_live.apply("open kling"), "open kling");
+
+    // Unknown ID returns NotFound.
+    let err = reloaded
+        .set_entry_enabled("missing-id", true)
+        .expect_err("missing id must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

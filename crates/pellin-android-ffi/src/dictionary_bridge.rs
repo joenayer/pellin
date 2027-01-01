@@ -45,13 +45,18 @@ impl AndroidDictionaryBridge {
         &self.live
     }
 
-    /// Number of `Active` rules currently loaded.
+    /// Number of `Active` entries currently stored (including disabled entries).
     pub fn active_count(&self) -> usize {
         self.store
             .entries()
             .iter()
             .filter(|e| e.status == EntryStatus::Active)
             .count()
+    }
+
+    /// Number of compiled `Active` + `enabled` rules currently live in `Aho-Corasick`.
+    pub fn active_rule_count(&self) -> usize {
+        self.live.rule_count()
     }
 
     /// Number of `Staged` candidates awaiting user approval.
@@ -61,6 +66,13 @@ impl AndroidDictionaryBridge {
             .iter()
             .filter(|e| e.status == EntryStatus::Staged)
             .count()
+    }
+
+    /// Serializes all stored dictionary entries (`Active` and `Staged`) as a JSON array
+    /// for Android `My words` UI rendering.
+    pub fn list_entries_json(&self) -> io::Result<String> {
+        serde_json::to_string(self.store.entries())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
 
     /// Stages a new candidate entry without altering active rules.
@@ -105,6 +117,32 @@ impl AndroidDictionaryBridge {
         next.save_atomic_json(&self.path)?;
         self.store = next;
         Ok(())
+    }
+
+    /// Enables or disables any `Active` or `Staged` entry by ID without changing its
+    /// status, persists atomically, and hot-reloads `LiveDictionary`.
+    pub fn set_entry_enabled(&mut self, id: &str, enabled: bool) -> io::Result<()> {
+        let mut next = self.store.clone();
+        if !next.set_enabled(id, enabled) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("dictionary entry not found: {id}"),
+            ));
+        }
+        self.commit_active_change(next)
+    }
+
+    /// Removes any `Active` or `Staged` entry by ID, validates compilation, persists
+    /// atomically, and hot-reloads `LiveDictionary`.
+    pub fn remove_entry(&mut self, id: &str) -> io::Result<()> {
+        let mut next = self.store.clone();
+        if !next.remove(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("dictionary entry not found: {id}"),
+            ));
+        }
+        self.commit_active_change(next)
     }
 
     /// Imports user-initiated `corrections.txt` lines as Active entries and hot-reloads.

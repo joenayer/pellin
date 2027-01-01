@@ -185,6 +185,11 @@ impl MyWordsModel {
         Arc::clone(&self.live)
     }
 
+    /// Number of compiled `Active` + `enabled` rules currently live in `LiveDictionary`.
+    pub fn active_rule_count(&self) -> usize {
+        self.live.rule_count()
+    }
+
     pub fn active_entries(&self) -> Vec<&DictionaryEntry> {
         self.store
             .entries()
@@ -265,6 +270,19 @@ impl MyWordsModel {
         Ok(())
     }
 
+    /// Enables or disables any `Active` or `Staged` entry by ID without changing its
+    /// status, validates compilation, persists atomically, and hot-reloads `LiveDictionary`.
+    pub fn set_entry_enabled(&mut self, id: &str, enabled: bool) -> io::Result<()> {
+        let mut next = self.store.clone();
+        if !next.set_enabled(id, enabled) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("dictionary entry not found: {id}"),
+            ));
+        }
+        self.commit_active_change(next)
+    }
+
     /// Removes an entry by ID, validates compilation, persists atomically, and hot-reloads.
     pub fn remove_entry(&mut self, id: &str) -> io::Result<()> {
         let mut next = self.store.clone();
@@ -291,15 +309,13 @@ impl MyWordsModel {
         self.store.export_corrections_txt()
     }
 
-    /// Pre-compiles the dictionary before touching disk so build failures cannot diverge
-    /// disk state from in-memory or live state.
+    /// Pre-compiles the dictionary before touching disk and swaps the live automaton
+    /// infallibly after the atomic write so disk, in-memory, and live state never diverge.
     fn commit_active_change(&mut self, next: DictionaryStore) -> io::Result<()> {
-        CompiledDictionary::compile(next.entries())
+        let compiled = CompiledDictionary::compile(next.entries())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         next.save_atomic_json(&self.store_path)?;
-        self.live
-            .try_reload(&next)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        self.live.swap_compiled(compiled);
         self.store = next;
         Ok(())
     }

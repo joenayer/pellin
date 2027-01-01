@@ -707,3 +707,119 @@ fn android_settings_retention_and_take_storage_stats_parity() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_dictionary_bridge_list_toggle_and_remove_parity() {
+    let dir = temp_dir("android_dict_crud_parity");
+    let path = dir.join("dictionary.json");
+    let mut bridge = AndroidDictionaryBridge::open(&path).expect("open empty dict bridge");
+
+    assert_eq!(bridge.active_count(), 0);
+    assert_eq!(bridge.active_rule_count(), 0);
+    assert_eq!(bridge.list_entries_json().expect("empty list"), "[]");
+
+    // Stage and approve an entry, plus keep a second entry staged.
+    let active_id = bridge
+        .stage_candidate("veeqo", "Veeqo")
+        .expect("stage active");
+    bridge.approve_staged(&active_id).expect("approve active");
+    let staged_id = bridge
+        .stage_candidate("kling", "Kling")
+        .expect("stage second");
+
+    assert_eq!(bridge.active_count(), 1);
+    assert_eq!(bridge.active_rule_count(), 1);
+    assert_eq!(bridge.staged_count(), 1);
+    assert_eq!(
+        bridge.apply_text("open veeqo and kling"),
+        "open Veeqo and kling"
+    );
+
+    // list_entries_json exposes both entries with accurate status and enabled flags.
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_str(&bridge.list_entries_json().expect("list json"))
+            .expect("parse entries json");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["id"], active_id);
+    assert_eq!(entries[0]["written"], "Veeqo");
+    assert_eq!(entries[0]["status"], "active");
+    assert_eq!(entries[0]["enabled"], true);
+    assert_eq!(entries[1]["id"], staged_id);
+    assert_eq!(entries[1]["status"], "staged");
+    assert_eq!(entries[1]["enabled"], true);
+
+    // Disable active entry -> stops applying immediately, active_rule_count drops to 0, persists.
+    bridge
+        .set_entry_enabled(&active_id, false)
+        .expect("disable active");
+    assert_eq!(bridge.active_count(), 1);
+    assert_eq!(bridge.active_rule_count(), 0);
+    assert_eq!(bridge.apply_text("open veeqo"), "open veeqo");
+
+    // Toggling a staged entry updates enabled without promoting it to Active.
+    bridge
+        .set_entry_enabled(&staged_id, false)
+        .expect("disable staged");
+    assert_eq!(bridge.staged_count(), 1);
+    assert_eq!(bridge.active_rule_count(), 0);
+
+    // Reopen from disk confirms both disabled states persisted atomically.
+    drop(bridge);
+    let mut reopened = AndroidDictionaryBridge::open(&path).expect("reopen");
+    assert_eq!(reopened.active_count(), 1);
+    assert_eq!(reopened.active_rule_count(), 0);
+    assert_eq!(reopened.apply_text("open veeqo"), "open veeqo");
+    let reopened_entries: Vec<serde_json::Value> =
+        serde_json::from_str(&reopened.list_entries_json().expect("reopened list json"))
+            .expect("parse reopened entries json");
+    assert_eq!(reopened_entries[1]["id"], staged_id);
+    assert_eq!(reopened_entries[1]["status"], "staged");
+    assert_eq!(reopened_entries[1]["enabled"], false);
+
+    // Re-enable active entry -> hot-reloads live dictionary immediately.
+    reopened
+        .set_entry_enabled(&active_id, true)
+        .expect("re-enable active");
+    assert_eq!(reopened.active_rule_count(), 1);
+    assert_eq!(reopened.apply_text("open veeqo"), "open Veeqo");
+
+    // Re-enable staged entry -> stays Staged and never activates in live dictionary.
+    reopened
+        .set_entry_enabled(&staged_id, true)
+        .expect("re-enable staged");
+    assert_eq!(reopened.staged_count(), 1);
+    assert_eq!(reopened.active_rule_count(), 1);
+    assert_eq!(reopened.apply_text("open kling"), "open kling");
+
+    // Missing IDs return NotFound cleanly.
+    let err_toggle = reopened
+        .set_entry_enabled("does-not-exist", false)
+        .expect_err("missing toggle must fail");
+    assert_eq!(err_toggle.kind(), std::io::ErrorKind::NotFound);
+    let err_remove = reopened
+        .remove_entry("does-not-exist")
+        .expect_err("missing remove must fail");
+    assert_eq!(err_remove.kind(), std::io::ErrorKind::NotFound);
+
+    // Remove active and staged entries -> hot-reloads and persists.
+    reopened.remove_entry(&active_id).expect("remove active");
+    assert_eq!(reopened.active_count(), 0);
+    assert_eq!(reopened.active_rule_count(), 0);
+    assert_eq!(reopened.apply_text("open veeqo"), "open veeqo");
+
+    reopened.remove_entry(&staged_id).expect("remove staged");
+    assert_eq!(reopened.staged_count(), 0);
+    assert_eq!(
+        reopened.list_entries_json().expect("empty after remove"),
+        "[]"
+    );
+
+    drop(reopened);
+    let final_bridge = AndroidDictionaryBridge::open(&path).expect("reopen empty");
+    assert_eq!(
+        final_bridge.list_entries_json().expect("reopened empty"),
+        "[]"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
