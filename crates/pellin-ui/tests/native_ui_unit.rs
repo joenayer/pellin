@@ -1044,3 +1044,54 @@ fn past_dictations_model_filter_rows_and_search_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn past_dictations_model_export_filtered_and_store_export_parity() {
+    let dir = unique_temp_dir("past_dictations_export");
+    let store = pellin_common::take_lifecycle::TakeStore::new(&dir).expect("new store");
+    let wav = vec![0u8; pellin_common::take_lifecycle::MIN_WAV_BYTES];
+
+    store.begin_recording("take_ui_1").unwrap();
+    store.commit_audio("take_ui_1", &wav).unwrap();
+    store
+        .mark_delivered(
+            "take_ui_1",
+            "draft launch memo".to_string(),
+            "Draft launch memo.".to_string(),
+        )
+        .unwrap();
+
+    store.begin_recording("take_ui_2").unwrap();
+    store.commit_audio("take_ui_2", &wav).unwrap();
+    store
+        .mark_orphaned("take_ui_2", "worker interrupted".to_string())
+        .unwrap();
+
+    let mut model = pellin_ui::sheets::PastDictationsModel::new();
+    model.refresh(&store).expect("refresh");
+
+    let md = model.export_filtered(
+        "launch",
+        Some(pellin_common::take_lifecycle::TakeStatus::Delivered),
+        pellin_common::take_lifecycle::TakeExportFormat::Markdown,
+    );
+    assert!(md.starts_with("# Past dictations\n"), "got {md}");
+    assert!(md.contains("## take_ui_1"), "got {md}");
+    assert!(md.contains("Draft launch memo."), "got {md}");
+    assert!(!md.contains("take_ui_2"), "got {md}");
+    assert!(!md.to_lowercase().contains("deliver"), "got {md}");
+
+    let txt = model
+        .export(
+            &store,
+            "",
+            None,
+            Some(1),
+            pellin_common::take_lifecycle::TakeExportFormat::Txt,
+        )
+        .expect("export");
+    assert!(!txt.is_empty());
+    assert!(!txt.to_lowercase().contains("deliver"), "got {txt}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

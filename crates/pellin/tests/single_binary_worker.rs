@@ -3659,3 +3659,95 @@ fn cli_search_takes_filters_by_query_status_limit_and_dash_terminator() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_export_takes_supports_txt_markdown_filters_and_dash_terminator() {
+    let dir = unique_temp_dir("cli_export_takes");
+    let takes_dir = dir.join("takes");
+    let store = pellin_common::take_lifecycle::TakeStore::new(&takes_dir).expect("new store");
+    let wav = vec![0u8; pellin_common::take_lifecycle::MIN_WAV_BYTES];
+
+    store.begin_recording("take_cli_1").unwrap();
+    store.commit_audio("take_cli_1", &wav).unwrap();
+    store
+        .mark_delivered(
+            "take_cli_1",
+            "ship --prod build".to_string(),
+            "Ship --prod build.".to_string(),
+        )
+        .unwrap();
+
+    store.begin_recording("take_cli_2").unwrap();
+    store.commit_audio("take_cli_2", &wav).unwrap();
+    store
+        .mark_orphaned("take_cli_2", "interrupted during build".to_string())
+        .unwrap();
+
+    // 1. Default txt export with --status delivered
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--export-takes", "--status", "delivered", "--takes-dir"])
+        .arg(&takes_dir)
+        .output()
+        .expect("run --export-takes txt");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let txt = String::from_utf8_lossy(&out.stdout);
+    assert!(txt.contains("[take_cli_1 | saved |"), "got {txt}");
+    assert!(txt.contains("Ship --prod build."), "got {txt}");
+    assert!(!txt.contains("take_cli_2"), "got {txt}");
+
+    // 2. Markdown export with -- terminator for dash-prefixed query
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--export-takes", "--format=md", "--takes-dir"])
+        .arg(&takes_dir)
+        .args(["--", "--prod"])
+        .output()
+        .expect("run --export-takes md");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let md = String::from_utf8_lossy(&out.stdout);
+    assert!(md.starts_with("# Past dictations\n"), "got {md}");
+    assert!(md.contains("## take_cli_1"), "got {md}");
+    assert!(!md.contains("take_cli_2"), "got {md}");
+
+    // 3. Reject invalid --format
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--export-takes", "--format", "docx", "--takes-dir"])
+        .arg(&takes_dir)
+        .output()
+        .expect("run --export-takes invalid format");
+    assert!(!out.status.success());
+
+    // 4. Value-taking flags (--status, --limit) do not get their value token stripped as --format
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--export-takes", "--status", "--format", "--takes-dir"])
+        .arg(&takes_dir)
+        .output()
+        .expect("run --export-takes --status --format");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("invalid `--status`"),
+        "expected invalid --status error, got: {stderr}"
+    );
+
+    let out = std::process::Command::new(pellin_bin())
+        .args(["--export-takes", "--limit", "--format", "--takes-dir"])
+        .arg(&takes_dir)
+        .output()
+        .expect("run --export-takes --limit --format");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("invalid `--limit`"),
+        "expected invalid --limit error, got: {stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

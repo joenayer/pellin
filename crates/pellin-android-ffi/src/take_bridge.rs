@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 pub use pellin_common::take_lifecycle::{
-    PruneReport, TakeRetentionPolicy, TakeStorageStats, MIN_WAV_BYTES,
+    PruneReport, TakeExportFormat, TakeRetentionPolicy, TakeStorageStats, MIN_WAV_BYTES,
 };
 use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
 use pellin_core::decode::SAMPLE_RATE;
@@ -416,6 +416,19 @@ impl AndroidTakeBridge {
         let rows = build_past_dictation_rows(records);
         serde_json::to_string(&rows)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
+    /// Exports filtered past dictations newest-first into portable UTF-8 plain text or Markdown
+    /// using Pellin's fixed neutral vocabulary. Must be called off the Android main thread.
+    pub fn export_past_dictations_text(
+        &self,
+        query: &str,
+        status_filter: Option<TakeStatus>,
+        limit: Option<usize>,
+        format: TakeExportFormat,
+    ) -> io::Result<String> {
+        let _guard = self.lock_ops();
+        self.store.export_takes(query, status_filter, limit, format)
     }
 
     /// Safely deletes a single non-active take (`Delivered`, `Orphaned`, or `Failed`),

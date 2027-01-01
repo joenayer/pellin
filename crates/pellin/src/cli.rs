@@ -1,7 +1,8 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
-//! `--search-takes`, `--delete-take`, `--prune-takes`, `--show-settings`, `--update-settings`,
-//! `--list-words`, `--export-words`, `--import-words`, `--add-word`, `--approve-word`,
-//! `--reject-word`, `--enable-word`, `--disable-word`, `--remove-word`, `--postprocess`).
+//! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--show-settings`,
+//! `--update-settings`, `--list-words`, `--export-words`, `--import-words`, `--add-word`,
+//! `--approve-word`, `--reject-word`, `--enable-word`, `--disable-word`, `--remove-word`,
+//! `--postprocess`).
 
 use std::env;
 use std::fs;
@@ -10,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use pellin_common::take_lifecycle::{
-    has_valid_wav, PruneReport, TakeRecord, TakeRetentionPolicy, TakeStatus, TakeStorageStats,
-    TakeStore,
+    format_takes_export, has_valid_wav, PruneReport, TakeExportFormat, TakeRecord,
+    TakeRetentionPolicy, TakeStatus, TakeStorageStats, TakeStore,
 };
 use pellin_core::decode::list_engine_availability;
 use pellin_core::dictionary::{
@@ -77,6 +78,19 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --search-takes failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--export-takes" => {
+            match parse_export_takes_cli_args(&args[1..])
+                .and_then(|spec| run_export_takes(&spec))
+                .and_then(|exported| write_stdout(&exported))
+            {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --export-takes failed: {err}");
                     process::exit(1);
                 }
             }
@@ -664,6 +678,96 @@ fn run_search_takes(spec: &SearchTakesSpec) -> io::Result<Vec<TakeRecord>> {
         return Ok(Vec::new());
     }
     TakeStore::new(&spec.takes_dir)?.search_takes(&spec.query, spec.status_filter, spec.limit)
+}
+
+struct ExportTakesSpec {
+    search: SearchTakesSpec,
+    format: TakeExportFormat,
+}
+
+fn parse_export_format_flag(slot: &mut Option<TakeExportFormat>, val: &str) -> io::Result<()> {
+    if slot.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "duplicate `--format` flag",
+        ));
+    }
+    let parsed = TakeExportFormat::parse_str(val).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid `--format` value {val:?} (expected txt/text or md/markdown)"),
+        )
+    })?;
+    *slot = Some(parsed);
+    Ok(())
+}
+
+fn parse_export_takes_cli_args(args: &[String]) -> io::Result<ExportTakesSpec> {
+    let mut format: Option<TakeExportFormat> = None;
+    let mut forwarded: Vec<String> = Vec::with_capacity(args.len());
+    let mut after_terminator = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if !after_terminator && arg == "--" {
+            after_terminator = true;
+            forwarded.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        if !after_terminator && matches!(arg, "--takes-dir" | "--status" | "--limit") {
+            // Preserve the flag and its immediate value token untouched so values like
+            // `--status --format` or `--takes-dir --format` are validated by the search parser.
+            forwarded.push(args[i].clone());
+            if let Some(val) = args.get(i + 1) {
+                forwarded.push(val.clone());
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if !after_terminator && arg == "--format" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--format requires a format value (txt/text or md/markdown)",
+                )
+            })?;
+            parse_export_format_flag(&mut format, val)?;
+            i += 2;
+        } else if !after_terminator {
+            if let Some(val) = arg.strip_prefix("--format=") {
+                parse_export_format_flag(&mut format, val)?;
+                i += 1;
+            } else {
+                forwarded.push(args[i].clone());
+                i += 1;
+            }
+        } else {
+            forwarded.push(args[i].clone());
+            i += 1;
+        }
+    }
+
+    let search = parse_search_takes_cli_args(&forwarded)?;
+    Ok(ExportTakesSpec {
+        search,
+        format: format.unwrap_or(TakeExportFormat::Txt),
+    })
+}
+
+fn run_export_takes(spec: &ExportTakesSpec) -> io::Result<String> {
+    if !takes_dir_exists(&spec.search.takes_dir)? {
+        return Ok(format_takes_export(&[], spec.format));
+    }
+    TakeStore::new(&spec.search.takes_dir)?.export_takes(
+        &spec.search.query,
+        spec.search.status_filter,
+        spec.search.limit,
+        spec.format,
+    )
 }
 
 fn run_delete_take(takes_dir: &Path, take_id: &str) -> io::Result<u64> {

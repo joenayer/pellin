@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pellin_common::take_lifecycle::{
-    has_valid_wav, read_bounded_json, write_atomic_json, TakeRecord, TakeRetentionPolicy,
-    TakeStatus, TakeStorageStats, TakeStore,
+    format_take_export_entries, has_valid_wav, read_bounded_json, write_atomic_json,
+    TakeExportEntry, TakeExportFormat, TakeRecord, TakeRetentionPolicy, TakeStatus,
+    TakeStorageStats, TakeStore,
 };
 use pellin_core::decode::{list_engine_availability, Engine, EngineAvailability};
 use pellin_core::dictionary::{
@@ -185,6 +186,40 @@ impl PastDictationsModel {
     ) -> io::Result<Vec<DictationRow>> {
         let records = store.search_takes(query, status_filter, limit)?;
         Ok(records.into_iter().map(DictationRow::from_record).collect())
+    }
+
+    /// Exports cached rows matching [`Self::filter_rows`] into portable plain text or Markdown
+    /// using Pellin's fixed neutral vocabulary.
+    #[must_use]
+    pub fn export_filtered(
+        &self,
+        query: &str,
+        status_filter: Option<TakeStatus>,
+        format: TakeExportFormat,
+    ) -> String {
+        let rows = self.filter_rows(query, status_filter);
+        format_take_export_entries(
+            rows.into_iter().map(|row| TakeExportEntry {
+                take_id: &row.take_id,
+                status: row.status,
+                created_unix_ms: row.created_unix_ms,
+                body: &row.display_text,
+            }),
+            format,
+        )
+    }
+
+    /// Searches `store` directly via [`TakeStore::export_takes`] and returns a portable
+    /// plain-text or Markdown export.
+    pub fn export(
+        &self,
+        store: &TakeStore,
+        query: &str,
+        status_filter: Option<TakeStatus>,
+        limit: Option<usize>,
+        format: TakeExportFormat,
+    ) -> io::Result<String> {
+        store.export_takes(query, status_filter, limit, format)
     }
 }
 
