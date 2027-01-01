@@ -1209,3 +1209,72 @@ fn snippets_model_search_snippets_is_read_only_and_filters_accurately() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn my_words_model_update_entry_hot_reloads_active_and_keeps_staged_inactive() {
+    use pellin_core::dictionary::EntryStatus;
+
+    let dir = unique_temp_dir("my_words_update");
+    let dict_path = dir.join("dictionary.json");
+    let live = std::sync::Arc::new(
+        pellin_core::dictionary::LiveDictionary::try_new(
+            &pellin_core::dictionary::DictionaryStore::new(),
+        )
+        .expect("live"),
+    );
+    let mut model = pellin_ui::sheets::MyWordsModel::load_or_new(&dict_path, live.clone())
+        .expect("load_or_new");
+
+    model
+        .import_corrections_txt("veeqo -> Veeqo\n")
+        .expect("import");
+    let active_id = model.active_entries()[0].id.clone();
+    assert_eq!(live.apply("open veeqo"), "open Veeqo");
+
+    let updated = model
+        .update_entry(
+            &active_id,
+            vec!["veeko".to_string()],
+            "Veeqo Pro".to_string(),
+            false,
+            true,
+        )
+        .expect("update active");
+    assert_eq!(updated.written, "Veeqo Pro");
+    assert_eq!(updated.status, EntryStatus::Active);
+    assert_eq!(live.apply("open veeko"), "open Veeqo Pro");
+    assert_eq!(live.apply("open veeqo"), "open veeqo");
+
+    let staged_ids = model
+        .record_user_edit("ask claud now", "ask Claude now")
+        .expect("record edit");
+    assert_eq!(staged_ids.len(), 1);
+    let staged_updated = model
+        .update_entry(
+            &staged_ids[0],
+            vec!["clawd".to_string()],
+            "Claude AI".to_string(),
+            false,
+            true,
+        )
+        .expect("update staged");
+    assert_eq!(staged_updated.status, EntryStatus::Staged);
+    assert_eq!(
+        live.apply("ask clawd now"),
+        "ask clawd now",
+        "ADR-003: editing a staged entry must not activate it"
+    );
+
+    let err = model
+        .update_entry(
+            "missing-id",
+            vec!["x".to_string()],
+            "Y".to_string(),
+            false,
+            true,
+        )
+        .expect_err("missing id must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

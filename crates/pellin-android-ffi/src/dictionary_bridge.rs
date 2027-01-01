@@ -145,6 +145,30 @@ impl AndroidDictionaryBridge {
         self.commit_active_change(next)
     }
 
+    /// Updates an existing `Active` or `Staged` entry in place and returns its updated
+    /// JSON representation. Preserves `id`, `status`, `source`, and `enabled` state;
+    /// editing a `Staged` entry persists atomically without activating it (ADR-003).
+    pub fn update_entry_json(
+        &mut self,
+        id: &str,
+        spoken: Vec<String>,
+        written: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> io::Result<String> {
+        let mut next = self.store.clone();
+        let updated =
+            next.update_entry(id, spoken, written.to_string(), case_sensitive, whole_word)?;
+        if updated.status == EntryStatus::Active {
+            self.commit_active_change(next)?;
+        } else {
+            next.save_atomic_json(&self.path)?;
+            self.store = next;
+        }
+        serde_json::to_string(&updated)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
     /// Pure read-only search over dictionary entries with optional query, status
     /// (`"active"` or `"staged"`), enabled, and limit filters, serialized as a JSON
     /// array of [`DictionaryEntry`] objects. Never mutates disk or `LiveDictionary`.

@@ -4228,3 +4228,213 @@ fn cli_search_snippets_filters_json_and_rejects_invalid_args() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_update_word_edits_active_and_staged_in_place_and_enforces_guards() {
+    let dir = std::env::temp_dir().join(format!("pellin-cli-update-word-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let dict_path = dir.join("dictionary.json");
+
+    // 1. Seed active and staged entries
+    let seed_active = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-word",
+            "--id",
+            "w1",
+            "--spoken",
+            "veeqo",
+            "Veeqo",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("seed active");
+    assert!(seed_active.status.success());
+
+    let seed_staged = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-word",
+            "--id",
+            "w2",
+            "--staged",
+            "--spoken",
+            "claud",
+            "Claude",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("seed staged");
+    assert!(seed_staged.status.success());
+
+    // 2. Update active word in place
+    let upd_active = std::process::Command::new(pellin_bin())
+        .args([
+            "--update-word",
+            "w1",
+            "--written",
+            "Veeqo Pro",
+            "--spoken",
+            "veeko",
+            "--spoken=VEEKO",
+            "--case-sensitive=false",
+            "--whole-word=true",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("run --update-word active");
+    assert!(
+        upd_active.status.success(),
+        "update active failed: {}",
+        String::from_utf8_lossy(&upd_active.stderr)
+    );
+    let upd_active_json = String::from_utf8_lossy(&upd_active.stdout);
+    assert!(
+        upd_active_json.contains("\"written\":\"Veeqo Pro\""),
+        "got {upd_active_json}"
+    );
+    assert!(
+        upd_active_json.contains("\"spoken\":[\"veeko\"]"),
+        "got {upd_active_json}"
+    );
+    assert!(
+        upd_active_json.contains("\"status\":\"active\""),
+        "got {upd_active_json}"
+    );
+    assert!(
+        upd_active_json.contains("\"active_rules\":1"),
+        "got {upd_active_json}"
+    );
+
+    // 3. Partial update on staged word preserves spoken & staged status (ADR-003)
+    let upd_staged = std::process::Command::new(pellin_bin())
+        .args([
+            "--update-word",
+            "w2",
+            "--written=Claude AI",
+            &format!("--dictionary={}", dict_path.display()),
+        ])
+        .output()
+        .expect("run --update-word staged");
+    assert!(
+        upd_staged.status.success(),
+        "update staged failed: {}",
+        String::from_utf8_lossy(&upd_staged.stderr)
+    );
+    let upd_staged_json = String::from_utf8_lossy(&upd_staged.stdout);
+    assert!(
+        upd_staged_json.contains("\"written\":\"Claude AI\""),
+        "got {upd_staged_json}"
+    );
+    assert!(
+        upd_staged_json.contains("\"spoken\":[\"claud\"]"),
+        "got {upd_staged_json}"
+    );
+    assert!(
+        upd_staged_json.contains("\"status\":\"staged\""),
+        "got {upd_staged_json}"
+    );
+    assert!(
+        upd_staged_json.contains("\"active_rules\":1"),
+        "got {upd_staged_json}"
+    );
+
+    // 4. Guards: missing id, no-op update, unknown id, invalid bools, duplicates, unknown/extra args
+    let dict_str = dict_path.to_string_lossy().to_string();
+    for bad_args in [
+        vec!["--update-word", "--dictionary", &dict_str],
+        vec!["--update-word", "w1", "--dictionary", &dict_str],
+        vec![
+            "--update-word",
+            "missing-id",
+            "--written",
+            "X",
+            "--dictionary",
+            &dict_str,
+        ],
+        vec![
+            "--update-word",
+            "w1",
+            "--written",
+            "   ",
+            "--dictionary",
+            &dict_str,
+        ],
+        vec![
+            "--update-word",
+            "w1",
+            "--case-sensitive",
+            "maybe",
+            "--dictionary",
+            &dict_str,
+        ],
+        vec![
+            "--update-word",
+            "w1",
+            "--whole-word",
+            "maybe",
+            "--dictionary",
+            &dict_str,
+        ],
+        vec![
+            "--update-word",
+            "w1",
+            "--written",
+            "A",
+            "--written=B",
+            "--dictionary",
+            &dict_str,
+        ],
+        vec![
+            "--update-word",
+            "w1",
+            "--case-sensitive",
+            "true",
+            "--case-sensitive=false",
+            "--dictionary",
+            &dict_str,
+        ],
+        vec![
+            "--update-word",
+            "w1",
+            "--whole-word",
+            "true",
+            "--whole-word=false",
+            "--dictionary",
+            &dict_str,
+        ],
+        vec![
+            "--update-word",
+            "w1",
+            "--written",
+            "A",
+            "--dictionary",
+            &dict_str,
+            "--dictionary",
+            &dict_str,
+        ],
+        vec!["--update-word", "w1", "--bogus", "--dictionary", &dict_str],
+        vec![
+            "--update-word",
+            "w1",
+            "extra_pos",
+            "--written",
+            "A",
+            "--dictionary",
+            &dict_str,
+        ],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --update-word");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
