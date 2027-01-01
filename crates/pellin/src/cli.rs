@@ -610,7 +610,7 @@ fn parse_status_filter_flag(slot: &mut Option<TakeStatus>, val: &str) -> io::Res
     Ok(())
 }
 
-fn parse_limit_flag(slot: &mut Option<usize>, val: &str) -> io::Result<()> {
+pub(crate) fn parse_limit_flag(slot: &mut Option<usize>, val: &str) -> io::Result<()> {
     if slot.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1384,7 +1384,11 @@ fn parse_word_status_flag(slot: &mut Option<EntryStatus>, val: &str) -> io::Resu
     assign_unique_value(slot, "--status", parsed)
 }
 
-fn parse_bool_filter_flag(slot: &mut Option<bool>, flag: &str, val: &str) -> io::Result<()> {
+pub(crate) fn parse_bool_filter_flag(
+    slot: &mut Option<bool>,
+    flag: &str,
+    val: &str,
+) -> io::Result<()> {
     let parsed = match val.trim().to_ascii_lowercase().as_str() {
         "true" => true,
         "false" => false,
@@ -1682,7 +1686,7 @@ fn parse_verbatim_app_flag(flag: &str, val: &str) -> io::Result<String> {
     })
 }
 
-fn assign_unique_value<T>(slot: &mut Option<T>, flag: &str, value: T) -> io::Result<()> {
+pub(crate) fn assign_unique_value<T>(slot: &mut Option<T>, flag: &str, value: T) -> io::Result<()> {
     if slot.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

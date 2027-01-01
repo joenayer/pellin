@@ -1,9 +1,9 @@
 //! Offline voice snippets CLI subcommands for Pellin (Phase 3 / v0.4.0 Slice 33).
 //!
-//! Provides `--list-snippets`, `--add-snippet`, `--update-snippet`,
-//! `--enable-snippet`, `--disable-snippet`, and `--remove-snippet` backed by
-//! `pellin-ui::sheets::SnippetsModel` (transactional compile -> atomic save -> swap)
-//! and `pellin-core::snippets::SnippetStore` (symlink/size/validation guards).
+//! Provides `--list-snippets`, `--search-snippets`, `--add-snippet`, `--update-snippet`,
+//! `--enable-snippet`, `--disable-snippet`, `--remove-snippet`, `--import-snippets`, and
+//! `--export-snippets` backed by `pellin-ui::sheets::SnippetsModel` (transactional compile ->
+//! atomic save -> swap) and `pellin-core::snippets::SnippetStore` (symlink/size/validation guards).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,8 +14,9 @@ use pellin_core::snippets::{LiveSnippets, SnippetEntry, SnippetStore, MAX_SNIPPE
 use pellin_ui::sheets::SnippetsModel;
 
 use crate::cli::{
-    assign_unique_flag, assign_unique_path, default_path_from_env_or_exe, escape_json,
-    next_flag_path, parse_single_path_flag, read_bounded_regular_text, write_stdout,
+    assign_unique_flag, assign_unique_path, assign_unique_value, default_path_from_env_or_exe,
+    escape_json, next_flag_path, parse_bool_filter_flag, parse_limit_flag, parse_single_path_flag,
+    read_bounded_regular_text, write_stdout,
 };
 
 pub(crate) fn default_snippets_path() -> PathBuf {
@@ -43,6 +44,20 @@ pub(crate) fn try_handle_snippet_command(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --list-snippets failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        Some("--search-snippets") => {
+            match parse_search_snippets_cli_args(&args[1..])
+                .and_then(run_search_snippets)
+                .and_then(|entries| {
+                    write_stdout(&format!("{}\n", format_snippet_entries_json(&entries)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --search-snippets failed: {err}");
                     process::exit(1);
                 }
             }
@@ -393,13 +408,13 @@ fn format_snippet_entry_json(entry: &SnippetEntry) -> String {
     )
 }
 
-fn format_snippets_json(store: &SnippetStore) -> String {
-    let items: Vec<String> = store
-        .entries()
-        .iter()
-        .map(format_snippet_entry_json)
-        .collect();
+fn format_snippet_entries_json(entries: &[SnippetEntry]) -> String {
+    let items: Vec<String> = entries.iter().map(format_snippet_entry_json).collect();
     format!("[{}]", items.join(","))
+}
+
+fn format_snippets_json(store: &SnippetStore) -> String {
+    format_snippet_entries_json(store.entries())
 }
 
 fn format_snippet_mutation_json(entry: &SnippetEntry, active_patterns: usize) -> String {
@@ -488,4 +503,97 @@ fn run_import_snippets(spec: ImportSnippetsArgs) -> io::Result<(usize, usize)> {
     let mut model = SnippetsModel::load_or_new(&spec.snippets_path, live)?;
     let imported = model.import_snippets_txt(&txt, !spec.disabled)?;
     Ok((imported, model.active_pattern_count()))
+}
+
+struct SearchSnippetsArgs {
+    query: String,
+    enabled: Option<bool>,
+    limit: Option<usize>,
+    snippets_path: PathBuf,
+}
+
+fn parse_search_snippets_cli_args(args: &[String]) -> io::Result<SearchSnippetsArgs> {
+    let mut query: Option<String> = None;
+    let mut enabled: Option<bool> = None;
+    let mut limit: Option<usize> = None;
+    let mut snippets_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--query" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--query requires a search string value",
+                )
+            })?;
+            assign_unique_value(&mut query, "--query", val.to_string())?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--query=") {
+            assign_unique_value(&mut query, "--query", val.to_string())?;
+            i += 1;
+        } else if arg == "--enabled" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--enabled requires a boolean value (true or false)",
+                )
+            })?;
+            parse_bool_filter_flag(&mut enabled, "--enabled", val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--enabled=") {
+            parse_bool_filter_flag(&mut enabled, "--enabled", val)?;
+            i += 1;
+        } else if arg == "--limit" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--limit requires a non-negative integer",
+                )
+            })?;
+            parse_limit_flag(&mut limit, val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--limit=") {
+            parse_limit_flag(&mut limit, val)?;
+            i += 1;
+        } else if arg == "--snippets" {
+            let val = next_flag_path(args, i, "--snippets", "file")?;
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--snippets=") {
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected positional argument `{arg}`"),
+            ));
+        }
+    }
+
+    Ok(SearchSnippetsArgs {
+        query: query.unwrap_or_default(),
+        enabled,
+        limit,
+        snippets_path: snippets_path.unwrap_or_else(default_snippets_path),
+    })
+}
+
+fn run_search_snippets(spec: SearchSnippetsArgs) -> io::Result<Vec<SnippetEntry>> {
+    let store = match SnippetStore::load_json(&spec.snippets_path) {
+        Ok(store) => store,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => SnippetStore::new(),
+        Err(err) => return Err(err),
+    };
+    Ok(store
+        .search_snippets(&spec.query, spec.enabled, spec.limit)
+        .into_iter()
+        .cloned()
+        .collect())
 }

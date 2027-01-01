@@ -4070,3 +4070,161 @@ fn cli_search_words_filters_by_query_status_enabled_limit_and_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_search_snippets_filters_json_and_rejects_invalid_args() {
+    let dir =
+        std::env::temp_dir().join(format!("pellin-cli-search-snippets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let snip_path = dir.join("snippets.json");
+
+    // 1. Missing snippets file returns empty JSON array without creating file
+    let empty_out = std::process::Command::new(pellin_bin())
+        .args(["--search-snippets", "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("run --search-snippets on missing file");
+    assert!(
+        empty_out.status.success(),
+        "missing file search failed: {}",
+        String::from_utf8_lossy(&empty_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&empty_out.stdout).trim(), "[]");
+    assert!(!snip_path.exists());
+
+    // 2. Seed enabled + disabled snippets
+    let seed_enabled = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-snippet",
+            "my calendly",
+            "https://cal.com/joel",
+            "--snippets",
+        ])
+        .arg(&snip_path)
+        .output()
+        .expect("seed enabled snippet");
+    assert!(
+        seed_enabled.status.success(),
+        "seed enabled failed: {}",
+        String::from_utf8_lossy(&seed_enabled.stderr)
+    );
+
+    let seed_disabled = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-snippet",
+            "secret note",
+            "hidden vault cal",
+            "--disabled",
+            "--snippets",
+        ])
+        .arg(&snip_path)
+        .output()
+        .expect("seed disabled snippet");
+    assert!(
+        seed_disabled.status.success(),
+        "seed disabled failed: {}",
+        String::from_utf8_lossy(&seed_disabled.stderr)
+    );
+
+    // 3. Query + enabled + limit filtering (supports both --flag val and --flag=val)
+    let enabled_only = std::process::Command::new(pellin_bin())
+        .args([
+            "--search-snippets",
+            "--query=CAL",
+            "--enabled=true",
+            "--snippets",
+        ])
+        .arg(&snip_path)
+        .output()
+        .expect("run --search-snippets enabled");
+    assert!(enabled_only.status.success());
+    let enabled_json = String::from_utf8_lossy(&enabled_only.stdout);
+    assert!(
+        enabled_json.contains("\"trigger\":\"my calendly\""),
+        "got {enabled_json}"
+    );
+    assert!(!enabled_json.contains("secret note"), "got {enabled_json}");
+
+    let disabled_only = std::process::Command::new(pellin_bin())
+        .args([
+            "--search-snippets",
+            "--enabled",
+            "false",
+            &format!("--snippets={}", snip_path.display()),
+        ])
+        .output()
+        .expect("run --search-snippets disabled");
+    assert!(disabled_only.status.success());
+    let disabled_json = String::from_utf8_lossy(&disabled_only.stdout);
+    assert!(
+        disabled_json.contains("\"trigger\":\"secret note\""),
+        "got {disabled_json}"
+    );
+    assert!(
+        !disabled_json.contains("my calendly"),
+        "got {disabled_json}"
+    );
+
+    let limit_zero = std::process::Command::new(pellin_bin())
+        .args(["--search-snippets", "--limit", "0", "--snippets"])
+        .arg(&snip_path)
+        .output()
+        .expect("run --search-snippets --limit 0");
+    assert!(limit_zero.status.success());
+    assert_eq!(String::from_utf8_lossy(&limit_zero.stdout).trim(), "[]");
+
+    let limit_one = std::process::Command::new(pellin_bin())
+        .args([
+            "--search-snippets",
+            "--query",
+            "cal",
+            "--limit=1",
+            "--snippets",
+        ])
+        .arg(&snip_path)
+        .output()
+        .expect("run --search-snippets --limit=1");
+    assert!(limit_one.status.success());
+    let limit_one_json = String::from_utf8_lossy(&limit_one.stdout);
+    assert_eq!(
+        limit_one_json.matches("\"id\":\"").count(),
+        1,
+        "got {limit_one_json}"
+    );
+
+    // 4. Invalid/missing/duplicate/unknown/positional arguments are rejected
+    let snip_str = snip_path.to_string_lossy().to_string();
+    for bad_args in [
+        vec!["--search-snippets", "--enabled", "maybe"],
+        vec!["--search-snippets", "--limit", "abc"],
+        vec!["--search-snippets", "--limit", "-1"],
+        vec!["--search-snippets", "--query"],
+        vec!["--search-snippets", "--enabled"],
+        vec!["--search-snippets", "--limit"],
+        vec!["--search-snippets", "--snippets"],
+        vec!["--search-snippets", "--query", "a", "--query", "b"],
+        vec!["--search-snippets", "--enabled", "true", "--enabled=false"],
+        vec!["--search-snippets", "--limit", "1", "--limit=2"],
+        vec![
+            "--search-snippets",
+            "--snippets",
+            &snip_str,
+            "--snippets",
+            &snip_str,
+        ],
+        vec!["--search-snippets", "--bogus"],
+        vec!["--search-snippets", "extra_positional"],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --search-snippets");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

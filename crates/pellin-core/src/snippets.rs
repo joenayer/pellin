@@ -120,6 +120,39 @@ impl SnippetStore {
         &self.entries
     }
 
+    /// Pure read-only offline search and filter across all stored snippets.
+    ///
+    /// Matches `query` (trimmed, case-insensitive Unicode substring) against `id`,
+    /// `trigger`, and `expansion`; optionally filters by `enabled`; and caps output
+    /// to `limit` when provided (`Some(0)` returns an empty list). Preserves store
+    /// order and never mutates the store.
+    #[must_use]
+    pub fn search_snippets(
+        &self,
+        query: &str,
+        enabled: Option<bool>,
+        limit: Option<usize>,
+    ) -> Vec<&SnippetEntry> {
+        let needle = query.trim().to_lowercase();
+        let iter = self.entries.iter().filter(|entry| {
+            if let Some(want_enabled) = enabled {
+                if entry.enabled != want_enabled {
+                    return false;
+                }
+            }
+            if needle.is_empty() {
+                return true;
+            }
+            entry.id.to_lowercase().contains(&needle)
+                || entry.trigger.to_lowercase().contains(&needle)
+                || entry.expansion.to_lowercase().contains(&needle)
+        });
+        match limit {
+            Some(max) => iter.take(max).collect(),
+            None => iter.collect(),
+        }
+    }
+
     /// Adds a new enabled snippet after validating bounds and trigger uniqueness.
     pub fn add_snippet(
         &mut self,

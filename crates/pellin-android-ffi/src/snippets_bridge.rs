@@ -58,6 +58,19 @@ impl AndroidSnippetsBridge {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
 
+    /// Pure read-only offline search across stored snippets, returning matching entries
+    /// as a JSON array for Android UI rendering. Never mutates disk or `LiveSnippets`.
+    pub fn search_snippets_json(
+        &self,
+        query: &str,
+        enabled_filter: Option<bool>,
+        limit: Option<usize>,
+    ) -> io::Result<String> {
+        let matches = self.store.search_snippets(query, enabled_filter, limit);
+        serde_json::to_string(&matches)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
     /// Adds a new enabled snippet, persists atomically, and hot-reloads `LiveSnippets`.
     /// Returns the newly assigned snippet ID.
     pub fn add_snippet(&mut self, trigger: &str, expansion: &str) -> io::Result<String> {
