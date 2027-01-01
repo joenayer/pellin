@@ -33,7 +33,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p pellin-common --all-targets -- -D warnings
-      - run: cargo clippy -p pellin-core --test dictionary_unit --test wav_and_availability_unit --test postprocess_unit --test target_app_unit --bin dict_corpus_check -- -D warnings
+      - run: cargo clippy -p pellin-core --test dictionary_unit --test wav_and_availability_unit --test postprocess_unit --test target_app_unit --test snippets_unit --bin dict_corpus_check -- -D warnings
       - run: cargo clippy -p pellin-ui --all-targets -- -D warnings
       - run: cargo clippy -p pellin-android-ffi --all-targets -- -D warnings
       - run: cargo clippy -p pellin --all-targets -- -D warnings
@@ -47,13 +47,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test pellin-common
         run: cargo test -p pellin-common
-      - name: Test pellin-core (--lib + dictionary_unit + wav_and_availability_unit + postprocess_unit + target_app_unit)
+      - name: Test pellin-core (--lib + dictionary_unit + wav_and_availability_unit + postprocess_unit + target_app_unit + snippets_unit)
         run: |
           cargo test -p pellin-core --lib
           cargo test -p pellin-core --test dictionary_unit
           cargo test -p pellin-core --test wav_and_availability_unit
           cargo test -p pellin-core --test postprocess_unit
           cargo test -p pellin-core --test target_app_unit
+          cargo test -p pellin-core --test snippets_unit
       - name: Test pellin-ui (pure-Rust native UI view-model & adapters)
         run: cargo test -p pellin-ui
       - name: Test pellin-android-ffi (shared Android FFI & resilience engine)
@@ -93,4 +94,4 @@ jobs:
           for f in README.md CONSTRAINTS.md AGENTS.md CHANGELOG.md LICENSE; do
             test -f "$f"
           done
-          python3 -c "import glob, xml.etree.ElementTree as ET; files = sorted(glob.glob('android/app/src/**/*.xml', recursive=True)); assert files, 'No Android XML files found'; [ET.parse(f) for f in files]"
+          python3 -c "import glob, xml.etree.ElementTree as ET; files = sorted(glob.glob('android/app/src/**/*.xml', recursive=True)); assert files, 'No Android XML files found'; [ET.parse(f) for f in files]; snip = open('crates/pellin-core/src/snippets.rs', encoding='utf-8').read(); assert all(t in snip for t in ('MAX_SNIPPETS_BYTES', 'symlink_metadata', 'MatchKind::LeftmostLongest', 'ArcSwap'))"

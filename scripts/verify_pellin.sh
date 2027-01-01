@@ -9,7 +9,7 @@ cargo fmt --all -- --check
 
 echo "==> [2/5] Running Clippy on Linux-buildable core crates (-D warnings)..."
 cargo clippy -p pellin-common --all-targets -- -D warnings
-cargo clippy -p pellin-core --test dictionary_unit --test wav_and_availability_unit --test postprocess_unit --test target_app_unit --bin dict_corpus_check -- -D warnings
+cargo clippy -p pellin-core --test dictionary_unit --test wav_and_availability_unit --test postprocess_unit --test target_app_unit --test snippets_unit --bin dict_corpus_check -- -D warnings
 cargo clippy -p pellin-ui --all-targets -- -D warnings
 cargo clippy -p pellin-android-ffi --all-targets -- -D warnings
 cargo clippy -p pellin --all-targets -- -D warnings
@@ -21,6 +21,7 @@ cargo test -p pellin-core --test dictionary_unit
 cargo test -p pellin-core --test wav_and_availability_unit
 cargo test -p pellin-core --test postprocess_unit
 cargo test -p pellin-core --test target_app_unit
+cargo test -p pellin-core --test snippets_unit
 cargo test -p pellin-ui
 cargo test -p pellin-android-ffi
 cargo test -p pellin
@@ -62,6 +63,10 @@ matches = list(re.finditer(r'(?:pub(?:\([^)]*\))?\s+)?const\s+[A-Z0-9_]+\s*:\s*&
 assert len(matches) >= 1, 'Expected at least one string constant in crates/pellin-ui/src/vocab.rs'
 for m in matches:
     assert 'deliver' not in m.group(1).lower(), f'Forbidden Deliver label in vocab.rs: {m.group(0)}'
+with open('crates/pellin-core/src/snippets.rs', encoding='utf-8') as fh:
+    snip = fh.read()
+for token in ('MAX_SNIPPETS_BYTES', 'symlink_metadata', 'MatchKind::LeftmostLongest', 'ArcSwap'):
+    assert token in snip, f'Missing required snippets invariant token: {token}'
 PY
 
 echo "ALL PELLIN GATES PASSED."

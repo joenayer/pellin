@@ -18,6 +18,7 @@
 
 use crate::cleanup::{clean, CleanupSettings};
 use crate::dictionary::LiveDictionary;
+use crate::snippets::LiveSnippets;
 use crate::target_app::{is_ai_app, TargetAppContext};
 
 /// Options controlling the shared deterministic post-decode pipeline (ADR-004).
@@ -75,5 +76,39 @@ pub fn postprocess_transcript(
     PostprocessOutput {
         text,
         cleanup_applied,
+    }
+}
+
+/// Result of running [`postprocess_transcript_with_snippets`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostprocessWithSnippetsOutput {
+    /// Final transcript text ready for delivery/pasting.
+    pub text: String,
+    /// Whether deterministic rule-based cleanup was enabled and executed.
+    pub cleanup_applied: bool,
+    /// Number of user-authored voice snippets expanded in this pass.
+    pub snippets_expanded: usize,
+}
+
+/// Runs Pellin's deterministic ADR-003 / ADR-004 post-decode pipeline followed by
+/// single-pass zero-latency voice snippet expansion.
+///
+/// Snippets run *after* `LiveDictionary` so spoken dictionary fixes can feed into
+/// snippet triggers while expanded snippet bodies (URLs, emails, addresses) are
+/// pasted verbatim. Because snippets are explicit user-authored shortcuts rather
+/// than automatic cleanup, they remain active even inside AI apps.
+#[must_use]
+pub fn postprocess_transcript_with_snippets(
+    raw: &str,
+    dictionary: &LiveDictionary,
+    snippets: &LiveSnippets,
+    opts: PostprocessOptions,
+) -> PostprocessWithSnippetsOutput {
+    let base = postprocess_transcript(raw, dictionary, opts);
+    let (text, snippets_expanded) = snippets.apply_with_stats(&base.text);
+    PostprocessWithSnippetsOutput {
+        text,
+        cleanup_applied: base.cleanup_applied,
+        snippets_expanded,
     }
 }

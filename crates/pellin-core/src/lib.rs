@@ -16,5 +16,6 @@ pub mod guard;
 pub mod postprocess;
 pub mod prep;
 pub(crate) mod pyutil;
+pub mod snippets;
 pub mod target_app;
 pub mod wav;
