@@ -152,6 +152,35 @@ impl DictionaryStore {
         self.entries.len() < before
     }
 
+    /// Promotes every `Staged` entry to `Active` in order after explicit user batch
+    /// approval, returning the IDs of the newly activated entries. Leaves already
+    /// `Active` entries untouched (ADR-003).
+    pub fn approve_all_staged(&mut self) -> Vec<String> {
+        let mut approved = Vec::new();
+        for entry in &mut self.entries {
+            if entry.status == EntryStatus::Staged {
+                entry.status = EntryStatus::Active;
+                approved.push(entry.id.clone());
+            }
+        }
+        approved
+    }
+
+    /// Rejects and removes every `Staged` entry in order, returning the removed IDs.
+    /// Leaves all `Active` entries untouched (ADR-003).
+    pub fn reject_all_staged(&mut self) -> Vec<String> {
+        let mut rejected = Vec::new();
+        self.entries.retain(|entry| {
+            if entry.status == EntryStatus::Staged {
+                rejected.push(entry.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        rejected
+    }
+
     /// Enables or disables an entry by ID.
     pub fn set_enabled(&mut self, id: &str, enabled: bool) -> bool {
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {

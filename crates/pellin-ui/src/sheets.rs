@@ -366,6 +366,33 @@ impl MyWordsModel {
         Ok(())
     }
 
+    /// Promotes every `Staged` entry to `Active` in a single atomic transaction
+    /// (pre-compile -> atomic save -> live swap). Returns the approved IDs, or an
+    /// empty list without writing to disk if no staged entries exist.
+    pub fn approve_all_staged(&mut self) -> io::Result<Vec<String>> {
+        let mut next = self.store.clone();
+        let approved = next.approve_all_staged();
+        if approved.is_empty() {
+            return Ok(approved);
+        }
+        self.commit_active_change(next)?;
+        Ok(approved)
+    }
+
+    /// Rejects and removes every `Staged` entry in a single atomic save without
+    /// modifying `Active` entries or `LiveDictionary` (ADR-003). Returns the removed
+    /// IDs, or an empty list without writing to disk if no staged entries exist.
+    pub fn reject_all_staged(&mut self) -> io::Result<Vec<String>> {
+        let mut next = self.store.clone();
+        let rejected = next.reject_all_staged();
+        if rejected.is_empty() {
+            return Ok(rejected);
+        }
+        next.save_atomic_json(&self.store_path)?;
+        self.store = next;
+        Ok(rejected)
+    }
+
     /// Enables or disables any `Active` or `Staged` entry by ID without changing its
     /// status, validates compilation, persists atomically, and hot-reloads `LiveDictionary`.
     pub fn set_entry_enabled(&mut self, id: &str, enabled: bool) -> io::Result<()> {

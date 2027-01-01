@@ -119,6 +119,44 @@ impl AndroidDictionaryBridge {
         Ok(())
     }
 
+    /// Promotes every `Staged` entry to `Active` in a single atomic transaction
+    /// (pre-compile -> atomic save -> live swap) and returns a JSON summary.
+    pub fn approve_all_staged_json(&mut self) -> io::Result<String> {
+        let mut next = self.store.clone();
+        let approved_ids = next.approve_all_staged();
+        if !approved_ids.is_empty() {
+            self.commit_active_change(next)?;
+        }
+        let payload = serde_json::json!({
+            "approved_ids": approved_ids,
+            "approved_count": approved_ids.len(),
+            "active_count": self.active_count(),
+            "staged_count": self.staged_count(),
+            "active_rules": self.active_rule_count(),
+        });
+        serde_json::to_string(&payload)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
+    /// Rejects and removes every `Staged` entry in a single atomic save without
+    /// touching `Active` entries or `LiveDictionary` (ADR-003), returning a JSON summary.
+    pub fn reject_all_staged_json(&mut self) -> io::Result<String> {
+        let mut next = self.store.clone();
+        let rejected_ids = next.reject_all_staged();
+        if !rejected_ids.is_empty() {
+            next.save_atomic_json(&self.path)?;
+            self.store = next;
+        }
+        let payload = serde_json::json!({
+            "rejected_ids": rejected_ids,
+            "rejected_count": rejected_ids.len(),
+            "active_count": self.active_count(),
+            "staged_count": self.staged_count(),
+        });
+        serde_json::to_string(&payload)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
     /// Enables or disables any `Active` or `Staged` entry by ID without changing its
     /// status, persists atomically, and hot-reloads `LiveDictionary`.
     pub fn set_entry_enabled(&mut self, id: &str, enabled: bool) -> io::Result<()> {

@@ -1378,3 +1378,65 @@ fn android_dictionary_bridge_update_entry_json_parity_and_sovereignty() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_dictionary_bridge_batch_approve_and_reject_all_staged_json_parity() {
+    let dir = temp_dir("android_dict_batch_staged");
+    let dict_path = dir.join("dictionary.json");
+    let mut bridge =
+        pellin_android_ffi::dictionary_bridge::AndroidDictionaryBridge::open(&dict_path)
+            .expect("open bridge");
+
+    let empty_app = bridge.approve_all_staged_json().expect("empty approve all");
+    assert!(
+        empty_app.contains("\"approved_count\":0"),
+        "got {empty_app}"
+    );
+    let empty_rej = bridge.reject_all_staged_json().expect("empty reject all");
+    assert!(
+        empty_rej.contains("\"rejected_count\":0"),
+        "got {empty_rej}"
+    );
+
+    bridge
+        .import_corrections_txt("veeqo -> Veeqo\n")
+        .expect("import");
+    let s1 = bridge.stage_candidate("claud", "Claude").expect("stage 1");
+    let s2 = bridge.stage_candidate("kube", "kubectl").expect("stage 2");
+    assert_eq!(
+        bridge.apply_text("ask claud about kube"),
+        "ask claud about kube"
+    );
+
+    let app_json = bridge.approve_all_staged_json().expect("approve all");
+    assert!(app_json.contains(&format!("\"{s1}\"")), "got {app_json}");
+    assert!(app_json.contains(&format!("\"{s2}\"")), "got {app_json}");
+    assert!(app_json.contains("\"approved_count\":2"), "got {app_json}");
+    assert!(app_json.contains("\"active_count\":3"), "got {app_json}");
+    assert!(app_json.contains("\"staged_count\":0"), "got {app_json}");
+    assert!(app_json.contains("\"active_rules\":3"), "got {app_json}");
+    assert_eq!(
+        bridge.apply_text("ask claud about kube"),
+        "ask Claude about kubectl"
+    );
+
+    let r1 = bridge
+        .stage_candidate("prome", "Prometheus")
+        .expect("stage 3");
+    let r2 = bridge.stage_candidate("graf", "Grafana").expect("stage 4");
+    let rej_json = bridge.reject_all_staged_json().expect("reject all");
+    assert!(rej_json.contains(&format!("\"{r1}\"")), "got {rej_json}");
+    assert!(rej_json.contains(&format!("\"{r2}\"")), "got {rej_json}");
+    assert!(rej_json.contains("\"rejected_count\":2"), "got {rej_json}");
+    assert!(rej_json.contains("\"active_count\":3"), "got {rej_json}");
+    assert!(rej_json.contains("\"staged_count\":0"), "got {rej_json}");
+    assert_eq!(bridge.apply_text("check prome"), "check prome");
+    assert_eq!(bridge.apply_text("open veeqo"), "open Veeqo");
+
+    let reloaded = pellin_android_ffi::dictionary_bridge::AndroidDictionaryBridge::open(&dict_path)
+        .expect("reopen bridge");
+    assert_eq!(reloaded.active_count(), 3);
+    assert_eq!(reloaded.staged_count(), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

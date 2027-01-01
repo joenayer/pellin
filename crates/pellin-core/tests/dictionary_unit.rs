@@ -628,3 +628,76 @@ fn update_entry_edits_in_place_preserving_status_and_validates_inputs() {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 }
+
+#[test]
+fn batch_approve_and_reject_all_staged_preserve_active_entries_and_order() {
+    let mut store = DictionaryStore::new();
+    assert!(store.approve_all_staged().is_empty());
+    assert!(store.reject_all_staged().is_empty());
+
+    store.import_corrections_txt("veeqo -> Veeqo\n", EntryStatus::Active);
+    let active_id = store.entries()[0].id.clone();
+
+    let s1 = store.stage_candidate(
+        vec!["claud".to_string()],
+        "Claude".to_string(),
+        EntrySource::Suggested,
+    );
+    let s2 = store.stage_candidate(
+        vec!["kube ctl".to_string()],
+        "kubectl".to_string(),
+        EntrySource::Manual,
+    );
+
+    let approved = store.approve_all_staged();
+    assert_eq!(approved, vec![s1.clone(), s2.clone()]);
+    assert_eq!(
+        store
+            .entries()
+            .iter()
+            .filter(|e| e.status == EntryStatus::Active)
+            .count(),
+        3
+    );
+    assert_eq!(
+        store
+            .entries()
+            .iter()
+            .filter(|e| e.status == EntryStatus::Staged)
+            .count(),
+        0
+    );
+    assert!(store.approve_all_staged().is_empty());
+
+    let r1 = store.stage_candidate(
+        vec!["prome theus".to_string()],
+        "Prometheus".to_string(),
+        EntrySource::Suggested,
+    );
+    let r2 = store.stage_candidate(
+        vec!["gra fana".to_string()],
+        "Grafana".to_string(),
+        EntrySource::Suggested,
+    );
+
+    let rejected = store.reject_all_staged();
+    assert_eq!(rejected, vec![r1, r2]);
+    assert_eq!(
+        store
+            .entries()
+            .iter()
+            .filter(|e| e.status == EntryStatus::Staged)
+            .count(),
+        0
+    );
+    assert_eq!(
+        store
+            .entries()
+            .iter()
+            .filter(|e| e.status == EntryStatus::Active)
+            .count(),
+        3
+    );
+    assert!(store.entries().iter().any(|e| e.id == active_id));
+    assert!(store.reject_all_staged().is_empty());
+}

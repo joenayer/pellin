@@ -1278,3 +1278,63 @@ fn my_words_model_update_entry_hot_reloads_active_and_keeps_staged_inactive() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn my_words_model_batch_approve_and_reject_all_staged_enforce_sovereignty() {
+    let dir = unique_temp_dir("my_words_batch_staged");
+    let dict_path = dir.join("dictionary.json");
+    let live = std::sync::Arc::new(
+        pellin_core::dictionary::LiveDictionary::try_new(
+            &pellin_core::dictionary::DictionaryStore::new(),
+        )
+        .expect("live"),
+    );
+    let mut model = pellin_ui::sheets::MyWordsModel::load_or_new(&dict_path, live.clone())
+        .expect("load_or_new");
+
+    assert!(model
+        .approve_all_staged()
+        .expect("empty approve")
+        .is_empty());
+    assert!(model.reject_all_staged().expect("empty reject").is_empty());
+
+    model
+        .import_corrections_txt("veeqo -> Veeqo\n")
+        .expect("import");
+    let staged_a = model
+        .record_user_edit("ask claud and kube", "ask Claude and kubectl")
+        .expect("record edit");
+    assert_eq!(staged_a.len(), 2);
+    assert_eq!(live.apply("ask claud and kube"), "ask claud and kube");
+
+    let approved = model.approve_all_staged().expect("approve all");
+    assert_eq!(approved, staged_a);
+    assert_eq!(model.active_entries().len(), 3);
+    assert!(model.staged_entries().is_empty());
+    assert_eq!(live.apply("ask claud and kube"), "ask Claude and kubectl");
+
+    // Verify persistence on reload
+    let reloaded =
+        pellin_ui::sheets::MyWordsModel::load_or_new(&dict_path, live.clone()).expect("reload");
+    assert_eq!(reloaded.active_entries().len(), 3);
+    assert!(reloaded.staged_entries().is_empty());
+
+    // Stage 2 more and reject all without affecting active entries
+    let staged_b = model
+        .record_user_edit("check prome and graf", "check Prometheus and Grafana")
+        .expect("record edit 2");
+    assert_eq!(staged_b.len(), 2);
+    let rejected = model.reject_all_staged().expect("reject all");
+    assert_eq!(rejected, staged_b);
+    assert!(model.staged_entries().is_empty());
+    assert_eq!(model.active_entries().len(), 3);
+    assert_eq!(live.apply("check prome and graf"), "check prome and graf");
+    assert_eq!(live.apply("open veeqo"), "open Veeqo");
+
+    let reloaded2 =
+        pellin_ui::sheets::MyWordsModel::load_or_new(&dict_path, live.clone()).expect("reload 2");
+    assert_eq!(reloaded2.active_entries().len(), 3);
+    assert!(reloaded2.staged_entries().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
