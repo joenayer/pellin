@@ -823,3 +823,55 @@ fn android_dictionary_bridge_list_toggle_and_remove_parity() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_dictionary_bridge_record_user_edit_stages_and_persists_without_activating() {
+    let dir = temp_dir("android_dict_record_edit");
+    let path = dir.join("dictionary.json");
+    let mut bridge = AndroidDictionaryBridge::open(&path).expect("open empty");
+
+    let ids_json = bridge
+        .record_user_edit_json("open claud and eleven labs", "open Claude and ElevenLabs")
+        .expect("record edit json");
+    let ids: Vec<String> = serde_json::from_str(&ids_json).expect("parse ids json");
+    assert_eq!(ids.len(), 2);
+    assert_eq!(bridge.staged_count(), 2);
+    assert_eq!(bridge.active_count(), 0);
+    assert_eq!(bridge.active_rule_count(), 0);
+    assert_eq!(
+        bridge.apply_text("open claud and eleven labs"),
+        "open claud and eleven labs"
+    );
+
+    // Repeat edit returns empty JSON array without duplicating entries.
+    assert_eq!(
+        bridge
+            .record_user_edit_json("open claud and eleven labs", "open Claude and ElevenLabs")
+            .expect("repeat edit json"),
+        "[]"
+    );
+
+    // Reopen from disk confirms both staged Suggested entries persisted.
+    drop(bridge);
+    let mut reopened = AndroidDictionaryBridge::open(&path).expect("reopen");
+    assert_eq!(reopened.staged_count(), 2);
+    assert_eq!(reopened.active_rule_count(), 0);
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_str(&reopened.list_entries_json().expect("list json"))
+            .expect("parse entries");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["status"], "staged");
+    assert_eq!(entries[0]["source"], "suggested");
+    assert_eq!(entries[1]["status"], "staged");
+    assert_eq!(entries[1]["source"], "suggested");
+
+    // Explicit approval activates only the approved entry.
+    reopened.approve_staged(&ids[0]).expect("approve first");
+    assert_eq!(reopened.active_rule_count(), 1);
+    assert_eq!(
+        reopened.apply_text("open claud and eleven labs"),
+        "open Claude and eleven labs"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

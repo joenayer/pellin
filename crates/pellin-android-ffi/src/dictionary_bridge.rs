@@ -145,6 +145,27 @@ impl AndroidDictionaryBridge {
         self.commit_active_change(next)
     }
 
+    /// Infers candidate dictionary suggestions from a user's post-dictation edit,
+    /// stages novel entries as `Staged` (`EntrySource::Suggested`), and persists
+    /// atomically to disk when at least one new candidate was staged.
+    ///
+    /// Standing invariant (ADR-003): never mutates `LiveDictionary` or activates rules.
+    /// Returns a JSON array of newly staged entry IDs for Android UI badge updates.
+    pub fn record_user_edit_json(&mut self, dictated: &str, edited: &str) -> io::Result<String> {
+        let suggestions = pellin_core::dictionary::suggest_candidates_from_edit(dictated, edited);
+        if suggestions.is_empty() {
+            return Ok("[]".to_string());
+        }
+        let mut next = self.store.clone();
+        let ids = next.stage_suggestions(suggestions);
+        if !ids.is_empty() {
+            next.save_atomic_json(&self.path)?;
+            self.store = next;
+        }
+        serde_json::to_string(&ids)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
     /// Imports user-initiated `corrections.txt` lines as Active entries and hot-reloads.
     pub fn import_corrections_txt(&mut self, text: &str) -> io::Result<usize> {
         let mut next = self.store.clone();

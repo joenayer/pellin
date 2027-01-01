@@ -295,6 +295,26 @@ impl MyWordsModel {
         self.commit_active_change(next)
     }
 
+    /// Infers candidate dictionary suggestions from a user's post-dictation edit,
+    /// stages novel entries as `Staged` (`EntrySource::Suggested`), and persists
+    /// atomically to disk when at least one new candidate was staged.
+    ///
+    /// Standing invariant (ADR-003): never mutates `LiveDictionary` or activates rules.
+    pub fn record_user_edit(&mut self, dictated: &str, edited: &str) -> io::Result<Vec<String>> {
+        let suggestions = pellin_core::dictionary::suggest_candidates_from_edit(dictated, edited);
+        if suggestions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut next = self.store.clone();
+        let ids = next.stage_suggestions(suggestions);
+        if ids.is_empty() {
+            return Ok(ids);
+        }
+        next.save_atomic_json(&self.store_path)?;
+        self.store = next;
+        Ok(ids)
+    }
+
     /// Imports user-initiated `corrections.txt` lines as Active entries, validates compilation,
     /// persists atomically, and hot-reloads `LiveDictionary`.
     pub fn import_corrections_txt(&mut self, text: &str) -> io::Result<usize> {

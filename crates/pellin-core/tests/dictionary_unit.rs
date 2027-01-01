@@ -351,3 +351,108 @@ fn load_json_enforces_exact_max_dictionary_bytes_boundary() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn suggest_candidates_from_edit_extracts_bounded_replacements_and_filters_noise() {
+    use pellin_core::dictionary::{suggest_candidates_from_edit, EditSuggestion};
+
+    // Single-word, multi-word -> single-word, and trailing # preservation.
+    let suggestions = suggest_candidates_from_edit(
+        "send claud to eleven labs for c sharp today",
+        "send Claude to ElevenLabs for C# today",
+    );
+    assert_eq!(
+        suggestions,
+        vec![
+            EditSuggestion {
+                spoken: "claud".to_string(),
+                written: "Claude".to_string(),
+            },
+            EditSuggestion {
+                spoken: "eleven labs".to_string(),
+                written: "ElevenLabs".to_string(),
+            },
+            EditSuggestion {
+                spoken: "c sharp".to_string(),
+                written: "C#".to_string(),
+            },
+        ]
+    );
+
+    // Single-word -> multi-word expansion.
+    let expanded = suggest_candidates_from_edit("open wisprflow now", "open Wispr Flow now");
+    assert_eq!(
+        expanded,
+        vec![EditSuggestion {
+            spoken: "wisprflow".to_string(),
+            written: "Wispr Flow".to_string(),
+        }]
+    );
+
+    // Punctuation-only, pure insertion, pure deletion, numeric, 1-char spoken, whole-sentence rewrite, oversized -> empty.
+    assert!(suggest_candidates_from_edit("hello world", "hello, world!").is_empty());
+    assert!(suggest_candidates_from_edit("open pellin", "please open pellin now").is_empty());
+    assert!(suggest_candidates_from_edit("please open pellin now", "open pellin").is_empty());
+    assert!(suggest_candidates_from_edit("I want five dollars", "I want 5 dollars").is_empty());
+    assert!(suggest_candidates_from_edit("order 12 items", "order twelve items").is_empty());
+    assert!(suggest_candidates_from_edit("order ١٢ items", "order twelve items").is_empty());
+    assert!(suggest_candidates_from_edit("a test", "I test").is_empty());
+    assert!(suggest_candidates_from_edit("i went home", "she stayed out").is_empty());
+    assert_eq!(
+        suggest_candidates_from_edit("eleven labs", "ElevenLabs"),
+        vec![EditSuggestion {
+            spoken: "eleven labs".to_string(),
+            written: "ElevenLabs".to_string(),
+        }]
+    );
+    assert!(suggest_candidates_from_edit(
+        "the quick brown fox jumps over the lazy dog",
+        "completely unrelated new paragraph with many changed words"
+    )
+    .is_empty());
+    let huge = "word ".repeat(2000);
+    assert!(suggest_candidates_from_edit(&huge, &format!("{huge}extra")).is_empty());
+
+    // Deduplicates repeated spoken keys within the same edit.
+    let dedup =
+        suggest_candidates_from_edit("tell claud and Claud again", "tell Claude and Claude again");
+    assert_eq!(dedup.len(), 1);
+    assert_eq!(dedup[0].spoken, "claud");
+    assert_eq!(dedup[0].written, "Claude");
+}
+
+#[test]
+fn stage_suggestions_from_edit_enforces_staged_sovereignty_and_deduplicates() {
+    let mut store = DictionaryStore::new();
+    store.add_entry(active_entry("e1", &["veeqo"], "Veeqo"));
+
+    let ids = store.stage_suggestions_from_edit(
+        "check veeqo and claud on eleven labs",
+        "check Veeqo and Claude on ElevenLabs",
+    );
+    // "veeqo" already exists as Active -> skipped; only "claud" and "eleven labs" staged.
+    assert_eq!(ids.len(), 2);
+
+    let live = LiveDictionary::try_new(&store).expect("compile");
+    assert_eq!(live.rule_count(), 1);
+    assert_eq!(
+        live.apply("veeqo claud eleven labs"),
+        "Veeqo claud eleven labs"
+    );
+
+    let staged: Vec<_> = store
+        .entries()
+        .iter()
+        .filter(|e| e.status == EntryStatus::Staged)
+        .collect();
+    assert_eq!(staged.len(), 2);
+    assert!(staged.iter().all(|e| e.source == EntrySource::Suggested));
+    assert!(staged
+        .iter()
+        .all(|e| e.enabled && e.whole_word && !e.case_sensitive));
+
+    // Re-running the same edit stages zero duplicates.
+    let repeat = store
+        .stage_suggestions_from_edit("check CLAUD on Eleven Labs", "check Claude on ElevenLabs");
+    assert!(repeat.is_empty());
+}
