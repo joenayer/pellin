@@ -391,6 +391,30 @@ impl MyWordsModel {
         self.commit_active_change(next)
     }
 
+    /// Updates an existing `Active` or `Staged` entry in place while preserving its
+    /// `id`, `status`, `source`, and `enabled` state.
+    ///
+    /// Active entries follow transactional pre-compile -> atomic save -> live swap;
+    /// Staged entries persist atomically without touching `LiveDictionary` (ADR-003).
+    pub fn update_entry(
+        &mut self,
+        id: &str,
+        spoken: Vec<String>,
+        written: String,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> io::Result<DictionaryEntry> {
+        let mut next = self.store.clone();
+        let updated = next.update_entry(id, spoken, written, case_sensitive, whole_word)?;
+        if updated.status == EntryStatus::Active {
+            self.commit_active_change(next)?;
+        } else {
+            next.save_atomic_json(&self.store_path)?;
+            self.store = next;
+        }
+        Ok(updated)
+    }
+
     /// Pure read-only preview of novel candidate replacements inferred from a user's
     /// post-dictation edit, excluding entries already present in `Active` or `Staged`.
     /// Never mutates disk or `LiveDictionary`.

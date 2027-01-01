@@ -1,6 +1,6 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--show-settings`,
-//! `--update-settings`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`,
+//! `--update-settings`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
 //! `--approve-word`, `--reject-word`, `--record-edit`, `--enable-word`, `--disable-word`, `--remove-word`,
 //! `--postprocess`).
 
@@ -223,6 +223,23 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --add-word failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--update-word" => {
+            match parse_update_word_cli_args(&args[1..])
+                .and_then(run_update_word)
+                .and_then(|(entry, active_rules)| {
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_update_word_json(&entry, active_rules)
+                    ))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --update-word failed: {err}");
                     process::exit(1);
                 }
             }
@@ -1243,6 +1260,177 @@ fn format_add_word_json(entry: &DictionaryEntry, total_entries: usize) -> String
     )
 }
 
+fn format_update_word_json(entry: &DictionaryEntry, active_rules: usize) -> String {
+    format!(
+        "{{\"entry\":{},\"active_rules\":{active_rules}}}",
+        format_word_entry_json(entry)
+    )
+}
+
+struct UpdateWordArgs {
+    id: String,
+    written: Option<String>,
+    spoken: Vec<String>,
+    case_sensitive: Option<bool>,
+    whole_word: Option<bool>,
+    dict_path: PathBuf,
+}
+
+fn parse_update_word_cli_args(args: &[String]) -> io::Result<UpdateWordArgs> {
+    let mut word_id: Option<String> = None;
+    let mut written: Option<String> = None;
+    let mut spoken: Vec<String> = Vec::new();
+    let mut case_sensitive: Option<bool> = None;
+    let mut whole_word: Option<bool> = None;
+    let mut dict_path: Option<PathBuf> = None;
+    let mut after_double_dash = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+            i += 1;
+        } else if !after_double_dash && arg == "--dictionary" {
+            let val = next_flag_path(args, i, "--dictionary", "file")?;
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 2;
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--dictionary="))
+            .flatten()
+        {
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 1;
+        } else if !after_double_dash && arg == "--written" {
+            let val = next_flag_value(args, i, "--written")?;
+            assign_unique_value(&mut written, "--written", val.to_string())?;
+            i += 2;
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--written="))
+            .flatten()
+        {
+            assign_unique_value(&mut written, "--written", val.to_string())?;
+            i += 1;
+        } else if !after_double_dash && arg == "--spoken" {
+            let val = next_flag_value(args, i, "--spoken")?;
+            push_spoken_variant(&mut spoken, val)?;
+            i += 2;
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--spoken="))
+            .flatten()
+        {
+            push_spoken_variant(&mut spoken, val)?;
+            i += 1;
+        } else if !after_double_dash && arg == "--case-sensitive" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--case-sensitive requires a boolean value (true or false)",
+                )
+            })?;
+            parse_bool_filter_flag(&mut case_sensitive, "--case-sensitive", val)?;
+            i += 2;
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--case-sensitive="))
+            .flatten()
+        {
+            parse_bool_filter_flag(&mut case_sensitive, "--case-sensitive", val)?;
+            i += 1;
+        } else if !after_double_dash && arg == "--whole-word" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--whole-word requires a boolean value (true or false)",
+                )
+            })?;
+            parse_bool_filter_flag(&mut whole_word, "--whole-word", val)?;
+            i += 2;
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--whole-word="))
+            .flatten()
+        {
+            parse_bool_filter_flag(&mut whole_word, "--whole-word", val)?;
+            i += 1;
+        } else if !after_double_dash && arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else if word_id.is_none() {
+            if arg.is_empty() || arg != arg.trim() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "word ID must not be empty or have surrounding whitespace",
+                ));
+            }
+            word_id = Some(arg.to_string());
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected extra argument `{arg}`"),
+            ));
+        }
+    }
+
+    let id = word_id.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "missing word ID for `--update-word`",
+        )
+    })?;
+    if written.is_none() && spoken.is_empty() && case_sensitive.is_none() && whole_word.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "`--update-word` requires at least one of `--written`, `--spoken`, `--case-sensitive`, or `--whole-word`",
+        ));
+    }
+
+    Ok(UpdateWordArgs {
+        id,
+        written,
+        spoken,
+        case_sensitive,
+        whole_word,
+        dict_path: dict_path.unwrap_or_else(default_dictionary_path),
+    })
+}
+
+fn run_update_word(spec: UpdateWordArgs) -> io::Result<(DictionaryEntry, usize)> {
+    let mut store = DictionaryStore::load_json(&spec.dict_path)?;
+    let existing = store
+        .entries()
+        .iter()
+        .find(|e| e.id == spec.id)
+        .cloned()
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("dictionary entry not found: {}", spec.id),
+            )
+        })?;
+    let next_written = spec.written.unwrap_or(existing.written);
+    let next_spoken = if spec.spoken.is_empty() {
+        existing.spoken
+    } else {
+        spec.spoken
+    };
+    let next_case_sensitive = spec.case_sensitive.unwrap_or(existing.case_sensitive);
+    let next_whole_word = spec.whole_word.unwrap_or(existing.whole_word);
+
+    let updated = store.update_entry(
+        &spec.id,
+        next_spoken,
+        next_written,
+        next_case_sensitive,
+        next_whole_word,
+    )?;
+    let compiled = CompiledDictionary::compile(store.entries())
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    store.save_atomic_json(&spec.dict_path)?;
+    Ok((updated, compiled.rule_count()))
+}
+
 fn parse_word_id_cli_args(args: &[String], cmd_name: &str) -> io::Result<(String, PathBuf)> {
     let mut word_id: Option<String> = None;
     let mut dict_path: Option<PathBuf> = None;
@@ -2231,37 +2419,34 @@ fn format_settings_json(settings: &SettingsModel) -> String {
     )
 }
 
+fn format_word_entry_json(entry: &DictionaryEntry) -> String {
+    let DictionaryEntry {
+        id,
+        spoken,
+        written,
+        case_sensitive,
+        whole_word,
+        enabled,
+        status,
+        source,
+    } = entry;
+    let spoken_json: Vec<String> = spoken
+        .iter()
+        .map(|s| format!("\"{}\"", escape_json(s)))
+        .collect();
+    format!(
+        "{{\"id\":\"{}\",\"spoken\":[{}],\"written\":\"{}\",\"case_sensitive\":{case_sensitive},\"whole_word\":{whole_word},\"enabled\":{enabled},\"status\":\"{}\",\"source\":\"{}\"}}",
+        escape_json(id),
+        spoken_json.join(","),
+        escape_json(written),
+        entry_status_str(*status),
+        entry_source_str(*source),
+    )
+}
+
 fn format_words_list_json(entries: &[DictionaryEntry]) -> String {
-    let mut out = String::from("[");
-    for (idx, entry) in entries.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        let DictionaryEntry {
-            id,
-            spoken,
-            written,
-            case_sensitive,
-            whole_word,
-            enabled,
-            status,
-            source,
-        } = entry;
-        let spoken_json: Vec<String> = spoken
-            .iter()
-            .map(|s| format!("\"{}\"", escape_json(s)))
-            .collect();
-        out.push_str(&format!(
-            "{{\"id\":\"{}\",\"spoken\":[{}],\"written\":\"{}\",\"case_sensitive\":{case_sensitive},\"whole_word\":{whole_word},\"enabled\":{enabled},\"status\":\"{}\",\"source\":\"{}\"}}",
-            escape_json(id),
-            spoken_json.join(","),
-            escape_json(written),
-            entry_status_str(*status),
-            entry_source_str(*source),
-        ));
-    }
-    out.push(']');
-    out
+    let items: Vec<String> = entries.iter().map(format_word_entry_json).collect();
+    format!("[{}]", items.join(","))
 }
 
 fn format_takes_list_json(records: &[TakeRecord]) -> String {

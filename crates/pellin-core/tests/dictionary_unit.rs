@@ -542,3 +542,89 @@ fn search_entries_filters_by_query_status_enabled_and_limit() {
     assert_eq!(store.search_entries("", None, None, Some(2)).len(), 2);
     assert!(store.search_entries("", None, None, Some(0)).is_empty());
 }
+
+#[test]
+fn update_entry_edits_in_place_preserving_status_and_validates_inputs() {
+    let mut store = DictionaryStore::new();
+    store.import_corrections_txt("veeqo -> Veeqo\n", EntryStatus::Active);
+    let active_id = store.entries()[0].id.clone();
+    let staged_id = store.stage_candidate(
+        vec!["claud".to_string()],
+        "Claude".to_string(),
+        EntrySource::Suggested,
+    );
+
+    // Update active entry: dedups spoken case-insensitively and preserves status/source/enabled
+    let updated_active = store
+        .update_entry(
+            &active_id,
+            vec!["  veeko ".to_string(), "VEEKO".to_string()],
+            " Veeqo Pro ".to_string(),
+            false,
+            false,
+        )
+        .expect("update active entry");
+    assert_eq!(updated_active.id, active_id);
+    assert_eq!(updated_active.spoken, vec!["veeko".to_string()]);
+    assert_eq!(updated_active.written, "Veeqo Pro");
+    assert!(!updated_active.case_sensitive);
+    assert!(!updated_active.whole_word);
+    assert_eq!(updated_active.status, EntryStatus::Active);
+    assert!(updated_active.enabled);
+
+    // Case-sensitive update preserves distinct casing variants
+    let updated_cs = store
+        .update_entry(
+            &active_id,
+            vec!["veeko".to_string(), "VEEKO".to_string()],
+            "Veeqo Pro".to_string(),
+            true,
+            true,
+        )
+        .expect("update case-sensitive");
+    assert_eq!(
+        updated_cs.spoken,
+        vec!["veeko".to_string(), "VEEKO".to_string()]
+    );
+    assert!(updated_cs.case_sensitive);
+    assert!(updated_cs.whole_word);
+
+    // Update staged entry: ADR-003 staged sovereignty preserved
+    let updated_staged = store
+        .update_entry(
+            &staged_id,
+            vec!["clawd".to_string()],
+            "Claude AI".to_string(),
+            false,
+            true,
+        )
+        .expect("update staged entry");
+    assert_eq!(updated_staged.status, EntryStatus::Staged);
+    assert_eq!(updated_staged.source, EntrySource::Suggested);
+    assert_eq!(updated_staged.written, "Claude AI");
+
+    // Validation & NotFound guards
+    let err_missing = store
+        .update_entry(
+            "nonexistent",
+            vec!["a".to_string()],
+            "B".to_string(),
+            false,
+            true,
+        )
+        .expect_err("unknown id must fail");
+    assert_eq!(err_missing.kind(), std::io::ErrorKind::NotFound);
+
+    for (spoken, written) in [
+        (vec![], "Valid"),
+        (vec!["   ".to_string()], "Valid"),
+        (vec!["bad\nchar".to_string()], "Valid"),
+        (vec!["ok".to_string()], "   "),
+        (vec!["ok".to_string()], "Bad\tChar"),
+    ] {
+        let err = store
+            .update_entry(&active_id, spoken, written.to_string(), false, true)
+            .expect_err("invalid input must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+}

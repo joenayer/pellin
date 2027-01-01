@@ -169,6 +169,63 @@ impl DictionaryStore {
         self.entries.len() < before
     }
 
+    /// Updates an existing entry's `spoken` variants, `written` form, `case_sensitive`,
+    /// and `whole_word` flags in place while preserving `id`, `status` (`Active` vs
+    /// `Staged`), `source`, and `enabled` state (ADR-003 staged sovereignty).
+    pub fn update_entry(
+        &mut self,
+        id: &str,
+        spoken: Vec<String>,
+        written: String,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> io::Result<DictionaryEntry> {
+        let clean_written = written.trim().to_string();
+        if clean_written.is_empty() || clean_written.chars().any(char::is_control) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "written form must be non-empty and contain no control characters",
+            ));
+        }
+        if spoken.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "spoken variants must be non-empty",
+            ));
+        }
+        let mut deduped_spoken: Vec<String> = Vec::with_capacity(spoken.len());
+        for raw in spoken {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "spoken variant must be non-empty and contain no control characters",
+                ));
+            }
+            let duplicate = if case_sensitive {
+                deduped_spoken.iter().any(|existing| existing == trimmed)
+            } else {
+                deduped_spoken
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+            };
+            if !duplicate {
+                deduped_spoken.push(trimmed.to_string());
+            }
+        }
+        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("dictionary entry not found: {id}"),
+            ));
+        };
+        entry.spoken = deduped_spoken;
+        entry.written = clean_written;
+        entry.case_sensitive = case_sensitive;
+        entry.whole_word = whole_word;
+        Ok(entry.clone())
+    }
+
     /// Pure read-only search over dictionary entries with optional query, status,
     /// enabled, and limit filters.
     ///

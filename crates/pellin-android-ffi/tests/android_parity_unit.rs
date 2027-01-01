@@ -1305,3 +1305,76 @@ fn android_snippets_bridge_search_snippets_json_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_dictionary_bridge_update_entry_json_parity_and_sovereignty() {
+    let dir = temp_dir("android_dict_update");
+    let dict_path = dir.join("dictionary.json");
+    let mut bridge =
+        pellin_android_ffi::dictionary_bridge::AndroidDictionaryBridge::open(&dict_path)
+            .expect("open bridge");
+
+    bridge
+        .import_corrections_txt("veeqo -> Veeqo\n")
+        .expect("import");
+    let list_json = bridge.list_entries_json().expect("list");
+    let active_id = list_json
+        .split("\"id\":\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("active id")
+        .to_string();
+
+    let updated_json = bridge
+        .update_entry_json(
+            &active_id,
+            vec!["veeko".to_string()],
+            "Veeqo Pro",
+            false,
+            true,
+        )
+        .expect("update active");
+    assert!(
+        updated_json.contains("\"written\":\"Veeqo Pro\""),
+        "got {updated_json}"
+    );
+    assert!(
+        updated_json.contains("\"status\":\"active\""),
+        "got {updated_json}"
+    );
+    assert_eq!(bridge.apply_text("open veeko"), "open Veeqo Pro");
+
+    let staged_id = bridge
+        .stage_candidate("claud", "Claude")
+        .expect("stage candidate");
+    let staged_json = bridge
+        .update_entry_json(
+            &staged_id,
+            vec!["clawd".to_string()],
+            "Claude AI",
+            false,
+            true,
+        )
+        .expect("update staged");
+    assert!(
+        staged_json.contains("\"status\":\"staged\""),
+        "got {staged_json}"
+    );
+    assert_eq!(
+        bridge.apply_text("ask clawd"),
+        "ask clawd",
+        "ADR-003: editing staged entry must not activate it"
+    );
+
+    let err_missing = bridge
+        .update_entry_json("missing", vec!["a".to_string()], "B", false, true)
+        .expect_err("missing id must fail");
+    assert_eq!(err_missing.kind(), std::io::ErrorKind::NotFound);
+
+    let err_empty = bridge
+        .update_entry_json(&active_id, vec![], "Veeqo", false, true)
+        .expect_err("empty spoken must fail");
+    assert_eq!(err_empty.kind(), std::io::ErrorKind::InvalidInput);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
