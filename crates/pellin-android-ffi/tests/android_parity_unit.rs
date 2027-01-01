@@ -875,3 +875,110 @@ fn android_dictionary_bridge_record_user_edit_stages_and_persists_without_activa
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_snippets_bridge_crud_and_take_bridge_expansion_parity() {
+    use pellin_android_ffi::snippets_bridge::AndroidSnippetsBridge;
+
+    let dir = temp_dir("android_snippets_parity");
+    let dict_path = dir.join("dictionary.json");
+    let snip_path = dir.join("snippets.json");
+    let settings_path = dir.join("settings.json");
+    let takes_dir = dir.join("takes");
+
+    let mut dict = AndroidDictionaryBridge::open(&dict_path).expect("open dict");
+    let wid = dict
+        .stage_candidate("pell in", "Pellin")
+        .expect("stage word");
+    dict.approve_staged(&wid).expect("approve word");
+
+    let mut snippets = AndroidSnippetsBridge::open(&snip_path).expect("open snippets");
+    assert_eq!(snippets.snippet_count(), 0);
+    assert_eq!(snippets.active_pattern_count(), 0);
+
+    let sid = snippets
+        .add_snippet("pellin repo", "https://github.com/joenayer/pellin")
+        .expect("add repo snippet");
+    let sid2 = snippets
+        .add_snippet("sign off", "Best,\nJoel")
+        .expect("add sign off");
+    assert_eq!(snippets.snippet_count(), 2);
+    assert_eq!(snippets.active_pattern_count(), 2);
+
+    // Duplicate rejected with AlreadyExists
+    let dup = snippets
+        .add_snippet("SIGN OFF", "Cheers")
+        .expect_err("dup must fail");
+    assert_eq!(dup.kind(), std::io::ErrorKind::AlreadyExists);
+    let empty_err = snippets
+        .add_snippet(" ", "value")
+        .expect_err("empty trigger must fail");
+    assert_eq!(empty_err.kind(), std::io::ErrorKind::InvalidInput);
+
+    // Update, persist & reopen
+    snippets
+        .update_snippet(&sid2, "sign off", "Warmly,\nJoel")
+        .expect("update sign off");
+    drop(snippets);
+    let mut reopened = AndroidSnippetsBridge::open(&snip_path).expect("reopen snippets");
+    assert_eq!(reopened.snippet_count(), 2);
+    let listed: Vec<serde_json::Value> =
+        serde_json::from_str(&reopened.list_snippets_json().expect("list json"))
+            .expect("parse list");
+    assert_eq!(listed.len(), 2);
+
+    // Complete take inside an AI Android app (cleanup blocked, snippets still expand!)
+    let mut settings = AndroidSettingsBridge::open(&settings_path).expect("open settings");
+    settings.set_cleanup_opt_in(true).expect("enable cleanup");
+    let takes = AndroidTakeBridge::open(&takes_dir).expect("open takes");
+    takes
+        .commit_pcm16_mono_audio("and-snip-1", 16_000, &[400_i16; 320])
+        .expect("commit audio");
+
+    let rec = takes
+        .complete_take_with_snippets_for_android_package(
+            "and-snip-1",
+            "um check pell in repo please sign off",
+            &dict,
+            &reopened,
+            &settings,
+            "com.anthropic.claude",
+        )
+        .expect("complete take with snippets");
+    assert_eq!(
+        rec.delivered_text.as_deref(),
+        Some("um check https://github.com/joenayer/pellin please Warmly,\nJoel")
+    );
+
+    // Also verify explicit target_is_ai_app=false path (cleanup + snippets both active)
+    takes
+        .commit_pcm16_mono_audio("and-snip-2", 16_000, &[400_i16; 320])
+        .expect("commit audio 2");
+    let rec2 = takes
+        .complete_take_with_snippets_and_settings(
+            "and-snip-2",
+            "um check pell in repo please sign off",
+            &dict,
+            &reopened,
+            &settings,
+            false,
+        )
+        .expect("complete take with snippets and settings");
+    assert_eq!(
+        rec2.delivered_text.as_deref(),
+        Some("Check https://github.com/joenayer/pellin please Warmly,\nJoel.")
+    );
+
+    // Toggle disabled + remove
+    reopened.set_enabled(&sid, false).expect("disable");
+    assert_eq!(reopened.active_pattern_count(), 1);
+    assert_eq!(reopened.apply_text("pellin repo"), "pellin repo");
+    reopened.remove_snippet(&sid).expect("remove");
+    assert_eq!(reopened.snippet_count(), 1);
+    let not_found = reopened
+        .remove_snippet("missing")
+        .expect_err("missing id must fail");
+    assert_eq!(not_found.kind(), std::io::ErrorKind::NotFound);
+
+    let _ = fs::remove_dir_all(&dir);
+}

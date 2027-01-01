@@ -15,7 +15,8 @@ use pellin_common::take_lifecycle::{
     TakeStore,
 };
 use pellin_core::dictionary::LiveDictionary;
-use pellin_core::postprocess::{postprocess_transcript, PostprocessOptions};
+use pellin_core::postprocess::{postprocess_transcript_with_snippets, PostprocessOptions};
+use pellin_core::snippets::LiveSnippets;
 use pellin_core::target_app::TargetAppContext;
 use pellin_core::wav;
 
@@ -128,22 +129,35 @@ pub enum DictationOutcome {
     },
 }
 
-/// Coordinates `AppViewModel`, `TakeStore`, and `LiveDictionary` across capture,
+/// Coordinates `AppViewModel`, `TakeStore`, `LiveDictionary`, and `LiveSnippets` across capture,
 /// startup orphan recovery, `Try again` (with engine hot-swap), and `Paste again`.
 pub struct DictationPipeline {
     app: AppViewModel,
     take_store: TakeStore,
     live_dictionary: Arc<LiveDictionary>,
+    live_snippets: Arc<LiveSnippets>,
 }
 
 impl DictationPipeline {
-    /// Creates a `DictationPipeline` using the `LiveDictionary` already bound to `app.my_words()`.
+    /// Creates a `DictationPipeline` using the `LiveDictionary` already bound to `app.my_words()`
+    /// and an empty `LiveSnippets` handle.
     pub fn new(app: AppViewModel, take_store: TakeStore) -> Self {
+        Self::with_snippets(app, take_store, Arc::new(LiveSnippets::empty()))
+    }
+
+    /// Creates a `DictationPipeline` with both `LiveDictionary` (from `app.my_words()`) and
+    /// a live zero-latency `LiveSnippets` handle.
+    pub fn with_snippets(
+        app: AppViewModel,
+        take_store: TakeStore,
+        live_snippets: Arc<LiveSnippets>,
+    ) -> Self {
         let live_dictionary = app.my_words().live_dictionary();
         Self {
             app,
             take_store,
             live_dictionary,
+            live_snippets,
         }
     }
 
@@ -161,6 +175,10 @@ impl DictationPipeline {
 
     pub fn live_dictionary(&self) -> &Arc<LiveDictionary> {
         &self.live_dictionary
+    }
+
+    pub fn live_snippets(&self) -> &Arc<LiveSnippets> {
+        &self.live_snippets
     }
 
     /// Reconciles interrupted takes on startup, refreshes `Past dictations`, and
@@ -375,7 +393,9 @@ impl DictationPipeline {
         };
         let cleanup_eligible = opts.cleanup_enabled();
         let live = Arc::clone(&self.live_dictionary);
-        let post_decode = move |raw: &str| postprocess_transcript(raw, &live, opts).text;
+        let snippets = Arc::clone(&self.live_snippets);
+        let post_decode =
+            move |raw: &str| postprocess_transcript_with_snippets(raw, &live, &snippets, opts).text;
 
         let rec = match decoder.decode_take(&self.take_store, take_id, model_hint, &post_decode) {
             Ok(rec) => rec,

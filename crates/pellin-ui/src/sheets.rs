@@ -13,6 +13,7 @@ use pellin_core::decode::{list_engine_availability, Engine, EngineAvailability};
 use pellin_core::dictionary::{
     CompiledDictionary, DictionaryEntry, DictionaryStore, EntrySource, EntryStatus, LiveDictionary,
 };
+use pellin_core::snippets::{CompiledSnippets, LiveSnippets, SnippetEntry, SnippetStore};
 use serde::{Deserialize, Serialize};
 
 use crate::vocab::{
@@ -333,6 +334,111 @@ impl MyWordsModel {
     /// infallibly after the atomic write so disk, in-memory, and live state never diverge.
     fn commit_active_change(&mut self, next: DictionaryStore) -> io::Result<()> {
         let compiled = CompiledDictionary::compile(next.entries())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        next.save_atomic_json(&self.store_path)?;
+        self.live.swap_compiled(compiled);
+        self.store = next;
+        Ok(())
+    }
+}
+
+/// View-model for user-authored offline voice snippets (Phase 3 / v0.4.0).
+///
+/// All mutations follow a strict transactional prepare-then-swap sequence
+/// (pre-compile `CompiledSnippets` -> `save_atomic_json` -> infallible `swap_compiled`)
+/// so disk, in-memory, and lock-free `LiveSnippets` state never diverge.
+pub struct SnippetsModel {
+    store_path: PathBuf,
+    store: SnippetStore,
+    live: Arc<LiveSnippets>,
+}
+
+impl SnippetsModel {
+    /// Loads `store_path` if present (or initializes an empty store) and synchronizes `live`.
+    ///
+    /// Rejects symlinks (including dangling symlinks), directories, oversized files,
+    /// and invalid/duplicate entries.
+    pub fn load_or_new(store_path: impl AsRef<Path>, live: Arc<LiveSnippets>) -> io::Result<Self> {
+        let store_path = store_path.as_ref().to_path_buf();
+        let store = match SnippetStore::load_json(&store_path) {
+            Ok(store) => store,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => SnippetStore::new(),
+            Err(err) => return Err(err),
+        };
+        let compiled = store
+            .compile()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        live.swap_compiled(compiled);
+        Ok(Self {
+            store_path,
+            store,
+            live,
+        })
+    }
+
+    /// Returns a shared handle to the live zero-latency snippets matcher.
+    pub fn live_snippets(&self) -> Arc<LiveSnippets> {
+        Arc::clone(&self.live)
+    }
+
+    /// Returns all stored snippet entries (enabled and disabled).
+    pub fn entries(&self) -> &[SnippetEntry] {
+        self.store.entries()
+    }
+
+    /// Number of compiled enabled snippet triggers currently live in `LiveSnippets`.
+    pub fn active_pattern_count(&self) -> usize {
+        self.live.pattern_count()
+    }
+
+    /// Adds a new enabled snippet, persists atomically, and hot-reloads `LiveSnippets`.
+    pub fn add_snippet(&mut self, trigger: &str, expansion: &str) -> io::Result<SnippetEntry> {
+        let mut next = self.store.clone();
+        let entry = next.add_snippet(trigger, expansion)?;
+        self.commit_change(next)?;
+        Ok(entry)
+    }
+
+    /// Updates an existing snippet's trigger and expansion in place, persists atomically,
+    /// and hot-reloads `LiveSnippets`.
+    pub fn update_snippet(
+        &mut self,
+        id: &str,
+        trigger: &str,
+        expansion: &str,
+    ) -> io::Result<SnippetEntry> {
+        let mut next = self.store.clone();
+        let entry = next.update_snippet(id, trigger, expansion)?;
+        self.commit_change(next)?;
+        Ok(entry)
+    }
+
+    /// Enables or disables a snippet by ID, persists atomically, and hot-reloads `LiveSnippets`.
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) -> io::Result<()> {
+        let mut next = self.store.clone();
+        if !next.set_enabled(id, enabled) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("snippet not found: {id}"),
+            ));
+        }
+        self.commit_change(next)
+    }
+
+    /// Removes a snippet by ID, persists atomically, and hot-reloads `LiveSnippets`.
+    pub fn remove_snippet(&mut self, id: &str) -> io::Result<()> {
+        let mut next = self.store.clone();
+        if !next.remove_snippet(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("snippet not found: {id}"),
+            ));
+        }
+        self.commit_change(next)
+    }
+
+    fn commit_change(&mut self, next: SnippetStore) -> io::Result<()> {
+        let compiled = CompiledSnippets::compile(next.entries())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         next.save_atomic_json(&self.store_path)?;
         self.live.swap_compiled(compiled);

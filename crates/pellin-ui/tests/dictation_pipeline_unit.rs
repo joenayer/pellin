@@ -1061,3 +1061,76 @@ fn settings_retention_persists_atomically_and_pipeline_prunes_with_settings_and_
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pipeline_with_snippets_expands_after_dictionary_even_in_ai_apps() {
+    use pellin_core::snippets::LiveSnippets;
+    use pellin_ui::sheets::SnippetsModel;
+
+    let dir = temp_dir("pipeline_snippets");
+    let dict_path = dir.join("dictionary.json");
+    let snip_path = dir.join("snippets.json");
+
+    let live_dict = Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty live"));
+    let mut app = AppViewModel::new(&dict_path, live_dict).expect("init app");
+    let word_id = app
+        .my_words_mut()
+        .stage_candidate("pell in", "Pellin", false, true)
+        .expect("stage word");
+    app.my_words_mut()
+        .approve_staged(&word_id)
+        .expect("approve word");
+    app.settings_mut().cleanup_opt_in = true;
+
+    let live_snippets = Arc::new(LiveSnippets::empty());
+    let mut snippets_model =
+        SnippetsModel::load_or_new(&snip_path, Arc::clone(&live_snippets)).expect("init snippets");
+    snippets_model
+        .add_snippet("pellin repo", "https://github.com/joenayer/pellin")
+        .expect("add repo snippet");
+    snippets_model
+        .add_snippet("sign off", "Best,\nJoel")
+        .expect("add sign off");
+
+    let take_store = TakeStore::new(dir.join("takes")).expect("init take store");
+    let mut pipeline = DictationPipeline::with_snippets(app, take_store, live_snippets);
+    let mut decoder = RecordingDecoder::succeed("um open pell in repo please sign off");
+    let mut paster = RecordingPaster::default();
+    let mut adapter = HeadlessSurfaceAdapter::default();
+    let samples = vec![400_i16; 320];
+
+    let outcome = pipeline
+        .process_captured_audio(
+            CapturedAudio {
+                take_id: "take-snip-ai",
+                samples_i16: &samples,
+                sample_rate_hz: 16_000,
+                target_is_ai_app: true,
+            },
+            &mut decoder,
+            &mut paster,
+            &mut adapter,
+        )
+        .expect("process with snippets");
+
+    match outcome {
+        DictationOutcome::Pasted {
+            delivered_text,
+            cleanup_eligible,
+            ..
+        } => {
+            assert!(!cleanup_eligible, "AI app must block cleanup");
+            assert_eq!(
+                delivered_text,
+                "um open https://github.com/joenayer/pellin please Best,\nJoel"
+            );
+        }
+        other => panic!("expected Pasted, got {other:?}"),
+    }
+    assert_eq!(
+        paster.pasted,
+        vec!["um open https://github.com/joenayer/pellin please Best,\nJoel".to_string()]
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

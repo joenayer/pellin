@@ -7,4 +7,5 @@
 pub mod dictionary_bridge;
 pub mod engine_bridge;
 pub mod resilience;
+pub mod snippets_bridge;
 pub mod take_bridge;
