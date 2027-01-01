@@ -1127,3 +1127,45 @@ fn android_take_bridge_search_past_dictations_json_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_take_bridge_export_past_dictations_text_parity() {
+    let dir = temp_dir("android_export_takes");
+    let takes = pellin_android_ffi::take_bridge::AndroidTakeBridge::open(&dir).expect("open takes");
+
+    let r1 = takes
+        .commit_pcm16_mono_audio("take_and_1", SAMPLE_RATE, &[0, 400, -400])
+        .expect("commit 1");
+    takes
+        .mark_delivered(
+            &r1.take_id,
+            "sync offline notes".to_string(),
+            "Sync offline notes.".to_string(),
+        )
+        .expect("deliver 1");
+
+    let md = takes
+        .export_past_dictations_text(
+            "offline",
+            Some(pellin_common::take_lifecycle::TakeStatus::Delivered),
+            Some(5),
+            pellin_android_ffi::take_bridge::TakeExportFormat::Markdown,
+        )
+        .expect("export md");
+    assert!(md.starts_with("# Past dictations\n"), "got {md}");
+    assert!(md.contains("## take_and_1"), "got {md}");
+    assert!(md.contains("Sync offline notes."), "got {md}");
+    assert!(!md.to_lowercase().contains("deliver"), "got {md}");
+
+    let empty_txt = takes
+        .export_past_dictations_text(
+            "offline",
+            None,
+            Some(0),
+            pellin_android_ffi::take_bridge::TakeExportFormat::Txt,
+        )
+        .expect("export limit 0");
+    assert!(empty_txt.is_empty(), "got {empty_txt}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

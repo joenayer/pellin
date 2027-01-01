@@ -146,6 +146,135 @@ impl TakeStatus {
             _ => None,
         }
     }
+
+    /// Returns a human-readable export status label that preserves Pellin's fixed
+    /// vocabulary (never emitting `"deliver"` / `"delivered"` in user-facing exports).
+    #[must_use]
+    pub fn export_label(self) -> &'static str {
+        match self {
+            Self::Recording => "recording",
+            Self::PendingDecode => "pending_decode",
+            Self::Delivered => "saved",
+            Self::Orphaned => "orphaned",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Output format for portable offline past-dictations exports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TakeExportFormat {
+    /// Compact plain-text blocks separated by blank lines.
+    Txt,
+    /// Structured Markdown document with `# Past dictations` heading and per-take sections.
+    Markdown,
+}
+
+impl TakeExportFormat {
+    /// Parses a format token case-insensitively (`txt`, `text`, `md`, `markdown`).
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "txt" | "text" => Some(Self::Txt),
+            "md" | "markdown" => Some(Self::Markdown),
+            _ => None,
+        }
+    }
+}
+
+/// Borrowed single-take view used by [`format_take_export_entries`] to guarantee identical
+/// plain-text and Markdown export formatting across core stores and UI view-models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TakeExportEntry<'a> {
+    pub take_id: &'a str,
+    pub status: TakeStatus,
+    pub created_unix_ms: u64,
+    pub body: &'a str,
+}
+
+fn resolve_export_body(rec: &TakeRecord) -> &str {
+    [
+        rec.delivered_text.as_deref(),
+        rec.raw_text.as_deref(),
+        rec.last_error.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|s| !s.is_empty())
+    .unwrap_or("(no transcript)")
+}
+
+/// Formats `entries` (preserving caller order) into portable UTF-8 plain text or Markdown
+/// using Pellin's fixed neutral vocabulary.
+#[must_use]
+pub fn format_take_export_entries<'a, I>(entries: I, format: TakeExportFormat) -> String
+where
+    I: IntoIterator<Item = TakeExportEntry<'a>>,
+{
+    let mut out = String::new();
+    match format {
+        TakeExportFormat::Txt => {
+            for (idx, entry) in entries.into_iter().enumerate() {
+                if idx > 0 {
+                    out.push('\n');
+                }
+                let trimmed = entry.body.trim();
+                let body = if trimmed.is_empty() {
+                    "(no transcript)"
+                } else {
+                    trimmed
+                };
+                out.push_str(&format!(
+                    "[{} | {} | {}]\n{}\n",
+                    entry.take_id,
+                    entry.status.export_label(),
+                    entry.created_unix_ms,
+                    body
+                ));
+            }
+        }
+        TakeExportFormat::Markdown => {
+            out.push_str("# Past dictations\n");
+            let mut count = 0usize;
+            for entry in entries {
+                count += 1;
+                let trimmed = entry.body.trim();
+                let body = if trimmed.is_empty() {
+                    "(no transcript)"
+                } else {
+                    trimmed
+                };
+                out.push_str(&format!(
+                    "\n## {}\n- Status: {}\n- Created (Unix ms): {}\n\n{}\n",
+                    entry.take_id,
+                    entry.status.export_label(),
+                    entry.created_unix_ms,
+                    body
+                ));
+            }
+            if count == 0 {
+                out.push_str("\n_No dictations found._\n");
+            }
+        }
+    }
+    out
+}
+
+/// Formats `records` (preserving caller order) into portable UTF-8 plain text or Markdown
+/// using Pellin's fixed neutral vocabulary.
+#[must_use]
+pub fn format_takes_export(records: &[TakeRecord], format: TakeExportFormat) -> String {
+    format_take_export_entries(
+        records.iter().map(|rec| TakeExportEntry {
+            take_id: &rec.take_id,
+            status: rec.status,
+            created_unix_ms: rec.created_unix_ms,
+            body: resolve_export_body(rec),
+        }),
+        format,
+    )
 }
 
 /// Durable metadata record for a dictation take.
@@ -373,6 +502,19 @@ impl TakeStore {
             None => filtered.collect(),
         };
         Ok(out)
+    }
+
+    /// Searches takes via [`Self::search_takes`] and formats matching records into a
+    /// portable UTF-8 plain-text or Markdown export.
+    pub fn export_takes(
+        &self,
+        query: &str,
+        status_filter: Option<TakeStatus>,
+        limit: Option<usize>,
+        format: TakeExportFormat,
+    ) -> io::Result<String> {
+        let records = self.search_takes(query, status_filter, limit)?;
+        Ok(format_takes_export(&records, format))
     }
 
     /// Safely deletes a single `Delivered`, `Orphaned`, or `Failed` take (both `.wav` and `.json`),
@@ -910,6 +1052,117 @@ mod tests {
             Some(TakeStatus::PendingDecode)
         );
         assert_eq!(TakeStatus::parse_str("invalid"), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_takes_formats_txt_and_markdown_with_filters_and_neutral_vocabulary() {
+        let dir = std::env::temp_dir().join(format!(
+            "pellin_export_takes_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = TakeStore::new(&dir).expect("new TakeStore");
+        let wav = vec![0u8; MIN_WAV_BYTES];
+
+        store.begin_recording("take_exp_1").unwrap();
+        store.commit_audio("take_exp_1", &wav).unwrap();
+        store
+            .mark_delivered(
+                "take_exp_1",
+                "ship quarterly report".to_string(),
+                "Ship quarterly report.".to_string(),
+            )
+            .unwrap();
+
+        store.begin_recording("take_exp_2").unwrap();
+        store.commit_audio("take_exp_2", &wav).unwrap();
+        store
+            .mark_orphaned("take_exp_2", "decode interrupted".to_string())
+            .unwrap();
+
+        assert_eq!(
+            TakeExportFormat::parse_str("txt"),
+            Some(TakeExportFormat::Txt)
+        );
+        assert_eq!(
+            TakeExportFormat::parse_str("TEXT"),
+            Some(TakeExportFormat::Txt)
+        );
+        assert_eq!(
+            TakeExportFormat::parse_str("md"),
+            Some(TakeExportFormat::Markdown)
+        );
+        assert_eq!(
+            TakeExportFormat::parse_str("Markdown"),
+            Some(TakeExportFormat::Markdown)
+        );
+        assert_eq!(TakeExportFormat::parse_str("pdf"), None);
+
+        let txt = store
+            .export_takes(
+                "quarterly",
+                Some(TakeStatus::Delivered),
+                None,
+                TakeExportFormat::Txt,
+            )
+            .unwrap();
+        assert!(txt.contains("[take_exp_1 | saved |"), "got {txt}");
+        assert!(txt.contains("Ship quarterly report."), "got {txt}");
+        assert!(!txt.contains("take_exp_2"), "got {txt}");
+        assert!(
+            !txt.to_lowercase().contains("deliver"),
+            "must not emit deliver: {txt}"
+        );
+
+        let md = store
+            .export_takes("", None, Some(2), TakeExportFormat::Markdown)
+            .unwrap();
+        assert!(md.starts_with("# Past dictations\n"), "got {md}");
+        assert!(md.contains("## take_exp_1"), "got {md}");
+        assert!(md.contains("## take_exp_2"), "got {md}");
+        assert!(
+            !md.to_lowercase().contains("deliver"),
+            "must not emit deliver: {md}"
+        );
+
+        let empty_md = store
+            .export_takes("no_match_xyz", None, None, TakeExportFormat::Markdown)
+            .unwrap();
+        assert!(
+            empty_md.contains("_No dictations found._"),
+            "got {empty_md}"
+        );
+
+        let empty_txt = store
+            .export_takes("no_match_xyz", None, None, TakeExportFormat::Txt)
+            .unwrap();
+        assert!(empty_txt.is_empty(), "got {empty_txt}");
+
+        // Whitespace-only delivered_text must fall back to non-empty raw_text.
+        let ws_record = TakeRecord {
+            take_id: "take_ws".to_string(),
+            created_unix_ms: 1_700_000_009_000,
+            wav_path: dir.join("take_ws.wav"),
+            status: TakeStatus::Delivered,
+            raw_text: Some("  raw fallback transcript  ".to_string()),
+            delivered_text: Some("   \t  ".to_string()),
+            attempts: 1,
+            last_error: None,
+        };
+        let ws_txt = format_takes_export(&[ws_record], TakeExportFormat::Txt);
+        assert!(
+            ws_txt.contains("raw fallback transcript"),
+            "expected raw_text fallback, got {ws_txt}"
+        );
+        assert!(
+            !ws_txt.contains("(no transcript)"),
+            "must not emit placeholder when raw_text is non-empty: {ws_txt}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
