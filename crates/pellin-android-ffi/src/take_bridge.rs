@@ -395,46 +395,25 @@ impl AndroidTakeBridge {
     /// Serializes all takes newest-first with fixed Pellin UI labels (`Try again` / `Paste again`).
     /// Must be called off the Android main thread.
     pub fn export_past_dictations_json(&self) -> io::Result<String> {
+        let _guard = self.lock_ops();
         let records = self.store.list_all()?;
+        let rows = build_past_dictation_rows(records);
+        serde_json::to_string(&rows)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
 
-        let rows: Vec<AndroidPastDictationRow> = records
-            .into_iter()
-            .map(|rec| {
-                let audio_available = has_valid_riff_wav(&rec.wav_path);
-                let has_pasteable_text = rec
-                    .delivered_text
-                    .as_deref()
-                    .or(rec.raw_text.as_deref())
-                    .is_some_and(|s| !s.trim().is_empty());
-                let action_label = match rec.status {
-                    TakeStatus::Delivered if has_pasteable_text => Some(ACTION_PASTE_AGAIN),
-                    TakeStatus::Orphaned | TakeStatus::Failed if audio_available => {
-                        Some(ACTION_TRY_AGAIN)
-                    }
-                    _ => None,
-                };
-                let text = rec
-                    .delivered_text
-                    .or(rec.raw_text)
-                    .or(rec.last_error)
-                    .unwrap_or_else(|| match rec.status {
-                        TakeStatus::Orphaned => "Audio saved — ready to try again".to_string(),
-                        TakeStatus::PendingDecode => "Decoding…".to_string(),
-                        TakeStatus::Recording => "Recording…".to_string(),
-                        TakeStatus::Delivered => String::new(),
-                        TakeStatus::Failed => "Take failed".to_string(),
-                    });
-                AndroidPastDictationRow {
-                    take_id: rec.take_id,
-                    created_unix_ms: rec.created_unix_ms,
-                    status: rec.status,
-                    text,
-                    audio_available,
-                    action_label,
-                }
-            })
-            .collect();
-
+    /// Searches past dictations newest-first by case-insensitive substring `query`,
+    /// optional [`TakeStatus`], and optional `limit`, serializing matching rows with
+    /// fixed Pellin UI labels (`Try again` / `Paste again`). Must be called off the main thread.
+    pub fn search_past_dictations_json(
+        &self,
+        query: &str,
+        status_filter: Option<TakeStatus>,
+        limit: Option<usize>,
+    ) -> io::Result<String> {
+        let _guard = self.lock_ops();
+        let records = self.store.search_takes(query, status_filter, limit)?;
+        let rows = build_past_dictation_rows(records);
         serde_json::to_string(&rows)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
@@ -492,6 +471,46 @@ impl AndroidTakeBridge {
         serde_json::to_string(&stats)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
+}
+
+fn build_past_dictation_rows(records: Vec<TakeRecord>) -> Vec<AndroidPastDictationRow> {
+    records
+        .into_iter()
+        .map(|rec| {
+            let audio_available = has_valid_riff_wav(&rec.wav_path);
+            let has_pasteable_text = rec
+                .delivered_text
+                .as_deref()
+                .or(rec.raw_text.as_deref())
+                .is_some_and(|s| !s.trim().is_empty());
+            let action_label = match rec.status {
+                TakeStatus::Delivered if has_pasteable_text => Some(ACTION_PASTE_AGAIN),
+                TakeStatus::Orphaned | TakeStatus::Failed if audio_available => {
+                    Some(ACTION_TRY_AGAIN)
+                }
+                _ => None,
+            };
+            let text = rec
+                .delivered_text
+                .or(rec.raw_text)
+                .or(rec.last_error)
+                .unwrap_or_else(|| match rec.status {
+                    TakeStatus::Orphaned => "Audio saved — ready to try again".to_string(),
+                    TakeStatus::PendingDecode => "Decoding…".to_string(),
+                    TakeStatus::Recording => "Recording…".to_string(),
+                    TakeStatus::Delivered => String::new(),
+                    TakeStatus::Failed => "Take failed".to_string(),
+                });
+            AndroidPastDictationRow {
+                take_id: rec.take_id,
+                created_unix_ms: rec.created_unix_ms,
+                status: rec.status,
+                text,
+                audio_available,
+                action_label,
+            }
+        })
+        .collect()
 }
 
 fn validate_take_id_fast(take_id: &str) -> io::Result<()> {

@@ -1,7 +1,7 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
-//! `--delete-take`, `--prune-takes`, `--show-settings`, `--update-settings`, `--list-words`,
-//! `--export-words`, `--import-words`, `--add-word`, `--approve-word`, `--reject-word`,
-//! `--enable-word`, `--disable-word`, `--remove-word`, `--postprocess`).
+//! `--search-takes`, `--delete-take`, `--prune-takes`, `--show-settings`, `--update-settings`,
+//! `--list-words`, `--export-words`, `--import-words`, `--add-word`, `--approve-word`,
+//! `--reject-word`, `--enable-word`, `--disable-word`, `--remove-word`, `--postprocess`).
 
 use std::env;
 use std::fs;
@@ -63,6 +63,20 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --list-takes failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--search-takes" => {
+            match parse_search_takes_cli_args(&args[1..])
+                .and_then(|spec| run_search_takes(&spec))
+                .and_then(|records| {
+                    write_stdout(&format!("{}\n", format_takes_list_json(&records)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --search-takes failed: {err}");
                     process::exit(1);
                 }
             }
@@ -527,6 +541,129 @@ fn run_list_takes(takes_dir: &Path) -> io::Result<Vec<TakeRecord>> {
         return Ok(Vec::new());
     }
     TakeStore::new(takes_dir)?.list_all()
+}
+
+struct SearchTakesSpec {
+    query: String,
+    status_filter: Option<TakeStatus>,
+    limit: Option<usize>,
+    takes_dir: PathBuf,
+}
+
+fn parse_status_filter_flag(slot: &mut Option<TakeStatus>, val: &str) -> io::Result<()> {
+    if slot.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "duplicate `--status` flag",
+        ));
+    }
+    let parsed = TakeStatus::parse_str(val).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "invalid `--status` value {val:?} (expected delivered, orphaned, failed, recording, or pending_decode)"
+            ),
+        )
+    })?;
+    *slot = Some(parsed);
+    Ok(())
+}
+
+fn parse_limit_flag(slot: &mut Option<usize>, val: &str) -> io::Result<()> {
+    if slot.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "duplicate `--limit` flag",
+        ));
+    }
+    let parsed = val.trim().parse::<usize>().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid `--limit` value {val:?} (expected non-negative integer)"),
+        )
+    })?;
+    *slot = Some(parsed);
+    Ok(())
+}
+
+fn parse_search_takes_cli_args(args: &[String]) -> io::Result<SearchTakesSpec> {
+    let mut query: Option<String> = None;
+    let mut status_filter: Option<TakeStatus> = None;
+    let mut limit: Option<usize> = None;
+    let mut takes_dir: Option<PathBuf> = None;
+    let mut after_terminator = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if !after_terminator && arg == "--" {
+            after_terminator = true;
+            i += 1;
+            continue;
+        }
+        if !after_terminator && arg == "--takes-dir" {
+            let val = next_flag_path(args, i, "--takes-dir", "directory")?;
+            assign_unique_path(&mut takes_dir, "--takes-dir", val, "directory")?;
+            i += 2;
+        } else if !after_terminator && arg.starts_with("--takes-dir=") {
+            let val = &arg["--takes-dir=".len()..];
+            assign_unique_path(&mut takes_dir, "--takes-dir", val, "directory")?;
+            i += 1;
+        } else if !after_terminator && arg == "--status" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--status requires a take status value",
+                )
+            })?;
+            parse_status_filter_flag(&mut status_filter, val)?;
+            i += 2;
+        } else if !after_terminator && arg.starts_with("--status=") {
+            let val = &arg["--status=".len()..];
+            parse_status_filter_flag(&mut status_filter, val)?;
+            i += 1;
+        } else if !after_terminator && arg == "--limit" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--limit requires a non-negative integer",
+                )
+            })?;
+            parse_limit_flag(&mut limit, val)?;
+            i += 2;
+        } else if !after_terminator && arg.starts_with("--limit=") {
+            let val = &arg["--limit=".len()..];
+            parse_limit_flag(&mut limit, val)?;
+            i += 1;
+        } else if !after_terminator && arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else if query.is_none() {
+            query = Some(arg.to_string());
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected extra argument `{arg}`"),
+            ));
+        }
+    }
+
+    Ok(SearchTakesSpec {
+        query: query.unwrap_or_default(),
+        status_filter,
+        limit,
+        takes_dir: takes_dir.unwrap_or_else(default_takes_dir),
+    })
+}
+
+fn run_search_takes(spec: &SearchTakesSpec) -> io::Result<Vec<TakeRecord>> {
+    if !takes_dir_exists(&spec.takes_dir)? {
+        return Ok(Vec::new());
+    }
+    TakeStore::new(&spec.takes_dir)?.search_takes(&spec.query, spec.status_filter, spec.limit)
 }
 
 fn run_delete_take(takes_dir: &Path, take_id: &str) -> io::Result<u64> {

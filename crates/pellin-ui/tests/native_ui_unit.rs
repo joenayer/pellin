@@ -982,3 +982,65 @@ fn settings_model_custom_verbatim_apps_persist_and_guard_cleanup() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn past_dictations_model_filter_rows_and_search_parity() {
+    let dir = unique_temp_dir("past_dictations_search");
+    let store = pellin_common::take_lifecycle::TakeStore::new(&dir).expect("new store");
+    let wav = vec![0u8; pellin_common::take_lifecycle::MIN_WAV_BYTES];
+
+    store.begin_recording("take_a").unwrap();
+    store.commit_audio("take_a", &wav).unwrap();
+    store
+        .mark_delivered(
+            "take_a",
+            "um ship raw_only_token release notes".to_string(),
+            "Ship release notes".to_string(),
+        )
+        .unwrap();
+
+    store.begin_recording("take_b").unwrap();
+    store.commit_audio("take_b", &wav).unwrap();
+    store
+        .mark_orphaned("take_b", "worker interrupted on release".to_string())
+        .unwrap();
+
+    let mut model = pellin_ui::sheets::PastDictationsModel::new();
+    model.refresh(&store).expect("refresh");
+
+    let filtered = model.filter_rows("RELEASE", None);
+    assert_eq!(filtered.len(), 2);
+
+    // filter_rows intentionally searches visible UI fields (display_text + take_id),
+    // while search() delegates to TakeStore::search_takes (record-level raw_text included).
+    assert!(model.filter_rows("raw_only_token", None).is_empty());
+    let raw_hits = model
+        .search(&store, "raw_only_token", None, None)
+        .expect("record-level search");
+    assert_eq!(raw_hits.len(), 1);
+    assert_eq!(raw_hits[0].take_id, "take_a");
+
+    let orphaned_only = model.filter_rows(
+        "release",
+        Some(pellin_common::take_lifecycle::TakeStatus::Orphaned),
+    );
+    assert_eq!(orphaned_only.len(), 1);
+    assert_eq!(orphaned_only[0].take_id, "take_b");
+    assert_eq!(orphaned_only[0].action_label(), Some("Try again"));
+    assert_ne!(orphaned_only[0].action_label(), Some("Deliver"));
+
+    let searched = model
+        .search(
+            &store,
+            "release",
+            Some(pellin_common::take_lifecycle::TakeStatus::Delivered),
+            Some(1),
+        )
+        .expect("search");
+    assert_eq!(searched.len(), 1);
+    assert_eq!(searched[0].take_id, "take_a");
+    assert_eq!(searched[0].action_label(), Some("Paste again"));
+    assert_ne!(searched[0].action_label(), Some("Deliver"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
