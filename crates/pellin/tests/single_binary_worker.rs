@@ -1768,3 +1768,228 @@ fn cli_remove_word_deletes_active_or_staged_entry_and_enforces_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_enable_and_disable_word_toggles_entry_and_enforces_guards() {
+    let dir = unique_temp_dir("cli_toggle_word");
+    let dict_path = dir.join("dictionary.json");
+    let missing_dict = dir.join("missing-dict.json");
+
+    let mut store = pellin_core::dictionary::DictionaryStore::new();
+    store.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "active-toggle".into(),
+        spoken: vec!["veeqo".into()],
+        written: "Veeqo".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: true,
+        status: pellin_core::dictionary::EntryStatus::Active,
+        source: pellin_core::dictionary::EntrySource::Manual,
+    });
+    store.add_entry(pellin_core::dictionary::DictionaryEntry {
+        id: "staged-toggle".into(),
+        spoken: vec!["kling".into()],
+        written: "Kling".into(),
+        case_sensitive: false,
+        whole_word: true,
+        enabled: false,
+        status: pellin_core::dictionary::EntryStatus::Staged,
+        source: pellin_core::dictionary::EntrySource::Suggested,
+    });
+    store.save_atomic_json(&dict_path).unwrap();
+
+    // 1) Disable an Active entry (`<ID> --dictionary <PATH>`).
+    let out_disable = std::process::Command::new(pellin_bin())
+        .args(["--disable-word", "active-toggle", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --disable-word");
+    assert!(
+        out_disable.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_disable.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_disable.stdout).trim(),
+        r#"{"disabled_id":"active-toggle","enabled":false,"total_entries":2}"#
+    );
+
+    // Disabled active entry is excluded from --export-words.
+    let out_export_disabled = std::process::Command::new(pellin_bin())
+        .args(["--export-words", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --export-words after disable");
+    assert!(out_export_disabled.status.success());
+    assert!(
+        !String::from_utf8_lossy(&out_export_disabled.stdout).contains("Veeqo"),
+        "disabled entry must not be exported"
+    );
+
+    // 2) Re-enable the Active entry (`--dictionary=<PATH> <ID>`).
+    let out_enable = std::process::Command::new(pellin_bin())
+        .arg("--enable-word")
+        .arg(format!("--dictionary={}", dict_path.display()))
+        .arg("active-toggle")
+        .output()
+        .expect("run --enable-word active");
+    assert!(
+        out_enable.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_enable.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_enable.stdout).trim(),
+        r#"{"enabled_id":"active-toggle","enabled":true,"total_entries":2}"#
+    );
+
+    let out_export_enabled = std::process::Command::new(pellin_bin())
+        .args(["--export-words", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --export-words after enable");
+    assert!(out_export_enabled.status.success());
+    assert!(
+        String::from_utf8_lossy(&out_export_enabled.stdout).contains("Veeqo"),
+        "re-enabled active entry must be exported"
+    );
+
+    // 3) Enable a Staged entry: flips enabled=true without promoting status to active.
+    let out_staged = std::process::Command::new(pellin_bin())
+        .args(["--enable-word", "staged-toggle", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --enable-word staged");
+    assert!(
+        out_staged.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_staged.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_staged.stdout).trim(),
+        r#"{"enabled_id":"staged-toggle","enabled":true,"total_entries":2}"#
+    );
+    let out_list = std::process::Command::new(pellin_bin())
+        .args(["--list-words", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --list-words after toggle");
+    assert!(out_list.status.success());
+    let list_json = String::from_utf8_lossy(&out_list.stdout);
+    assert!(
+        list_json.contains(r#""id":"staged-toggle""#)
+            && list_json.contains(r#""enabled":true,"status":"staged""#),
+        "staged entry must remain staged with enabled=true: {list_json}"
+    );
+
+    // 4) Guard cases: missing ID, unknown ID, leading-dash both space and `=` forms, missing dict, Unix symlinks.
+    let mut failing_cases: Vec<(Vec<std::ffi::OsString>, &str)> = vec![
+        (
+            vec!["--enable-word".into()],
+            "missing word ID for `--enable-word`",
+        ),
+        (
+            vec!["--disable-word".into()],
+            "missing word ID for `--disable-word`",
+        ),
+        (
+            vec![
+                "--enable-word".into(),
+                "missing-id".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "no dictionary entry with id `missing-id`",
+        ),
+        (
+            vec![
+                "--disable-word".into(),
+                "missing-id".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "no dictionary entry with id `missing-id`",
+        ),
+        (
+            vec![
+                "--enable-word".into(),
+                "active-toggle".into(),
+                "--dictionary".into(),
+                "--bogus".into(),
+            ],
+            "invalid value `--bogus` for `--dictionary`",
+        ),
+        (
+            vec![
+                "--disable-word".into(),
+                "active-toggle".into(),
+                "--dictionary=--bogus".into(),
+            ],
+            "invalid value `--bogus` for `--dictionary`",
+        ),
+        (
+            vec!["--list-words".into(), "--dictionary=--staged".into()],
+            "invalid value `--staged` for `--dictionary`",
+        ),
+        (
+            vec!["--list-words".into(), "--dictionary= --staged".into()],
+            "invalid value ` --staged` for `--dictionary`",
+        ),
+        (
+            vec![
+                "--disable-word".into(),
+                "active-toggle".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "pellin --disable-word failed:",
+        ),
+    ];
+    #[cfg(unix)]
+    {
+        let dict_link = dir.join("dict-link.json");
+        std::os::unix::fs::symlink(&dict_path, &dict_link).expect("dict symlink");
+        let dangling_link = dir.join("dangling-link.json");
+        std::os::unix::fs::symlink(&missing_dict, &dangling_link).expect("dangling symlink");
+        failing_cases.push((
+            vec![
+                "--enable-word".into(),
+                "active-toggle".into(),
+                "--dictionary".into(),
+                dict_link.as_os_str().to_os_string(),
+            ],
+            "must not be a symlink",
+        ));
+        failing_cases.push((
+            vec![
+                "--disable-word".into(),
+                "active-toggle".into(),
+                "--dictionary".into(),
+                dangling_link.as_os_str().to_os_string(),
+            ],
+            "must not be a symlink",
+        ));
+    }
+    for (args, expected_err) in failing_cases {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("run failing toggle/flag case");
+        assert!(
+            !out.status.success(),
+            "expected failure for args={args:?}, got stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected_err),
+            "expected stderr containing `{expected_err}` for args={args:?}, got stderr={stderr}"
+        );
+    }
+    assert!(
+        !missing_dict.exists(),
+        "--enable-word/--disable-word must not create missing dictionary file"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
