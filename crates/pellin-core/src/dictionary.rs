@@ -213,8 +213,9 @@ impl DictionaryStore {
 
     /// Loads a previously saved `dictionary.json` store.
     ///
-    /// Rejects symlinks and non-regular files (`InvalidInput`) and bounds reads to
-    /// [`MAX_DICTIONARY_BYTES`] (`InvalidData`).
+    /// Rejects symlinks and non-regular files (`InvalidInput`), verifies the opened
+    /// file matches the pre-open metadata on Unix (`(dev, ino)` TOCTOU guard), and
+    /// bounds reads to [`MAX_DICTIONARY_BYTES`] (`InvalidData`).
     pub fn load_json(path: &Path) -> io::Result<Self> {
         let meta = fs::symlink_metadata(path)?;
         if meta.file_type().is_symlink() {
@@ -239,8 +240,10 @@ impl DictionaryStore {
             ));
         }
         let file = File::open(path)?;
+        let open_meta = file.metadata()?;
+        verify_opened_dictionary_file(path, &meta, &open_meta, MAX_DICTIONARY_BYTES)?;
         let mut bytes = Vec::new();
-        file.take(MAX_DICTIONARY_BYTES + 1)
+        file.take(MAX_DICTIONARY_BYTES.saturating_add(1))
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_DICTIONARY_BYTES {
             return Err(io::Error::new(
@@ -617,5 +620,76 @@ fn next_entry_id(written: &str) -> String {
         format!("entry-{seq}")
     } else {
         format!("{slug}-{seq}")
+    }
+}
+
+fn verify_opened_dictionary_file(
+    path: &Path,
+    _pre_meta: &fs::Metadata,
+    open_meta: &fs::Metadata,
+    max_bytes: u64,
+) -> io::Result<()> {
+    if !open_meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("dictionary path is not a regular file: {}", path.display()),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (_pre_meta.dev(), _pre_meta.ino()) != (open_meta.dev(), open_meta.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("dictionary file changed during open: {}", path.display()),
+            ));
+        }
+    }
+    if open_meta.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "dictionary file exceeds maximum size ({max_bytes} bytes): {}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_opened_dictionary_file_rejects_dev_ino_mismatch() {
+        let dir = std::env::temp_dir().join(format!(
+            "pellin_dict_toctou_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file_a = dir.join("a.json");
+        let file_b = dir.join("b.json");
+        fs::write(&file_a, b"{}").unwrap();
+        fs::write(&file_b, b"{}").unwrap();
+
+        let pre_meta = fs::symlink_metadata(&file_a).unwrap();
+        let open_meta = File::open(&file_b).unwrap().metadata().unwrap();
+        let err =
+            verify_opened_dictionary_file(&file_a, &pre_meta, &open_meta, MAX_DICTIONARY_BYTES)
+                .expect_err("swapped inode must be rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("changed during open"));
+
+        let same_open = File::open(&file_a).unwrap().metadata().unwrap();
+        verify_opened_dictionary_file(&file_a, &pre_meta, &same_open, MAX_DICTIONARY_BYTES)
+            .expect("matching inode must succeed");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

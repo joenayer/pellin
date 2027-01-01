@@ -290,12 +290,24 @@ fn load_json_rejects_directory_oversized_and_unix_symlink() {
     let big_err = DictionaryStore::load_json(&big_path).expect_err("oversized file must fail");
     assert_eq!(big_err.kind(), std::io::ErrorKind::InvalidData);
 
+    let bad_json_path = dir.join("malformed.json");
+    std::fs::write(&bad_json_path, b"{not valid json").unwrap();
+    let bad_err = DictionaryStore::load_json(&bad_json_path).expect_err("malformed JSON must fail");
+    assert_eq!(bad_err.kind(), std::io::ErrorKind::InvalidData);
+
     #[cfg(unix)]
     {
         let link = dir.join("dict-link.json");
         std::os::unix::fs::symlink(&dict_path, &link).expect("create symlink");
         let link_err = DictionaryStore::load_json(&link).expect_err("symlink must be rejected");
         assert_eq!(link_err.kind(), std::io::ErrorKind::InvalidInput);
+
+        let dangling = dir.join("dangling-dict-link.json");
+        std::os::unix::fs::symlink(dir.join("missing.json"), &dangling)
+            .expect("create dangling symlink");
+        let dangling_err =
+            DictionaryStore::load_json(&dangling).expect_err("dangling symlink must be rejected");
+        assert_eq!(dangling_err.kind(), std::io::ErrorKind::InvalidInput);
     }
 
     let _ = std::fs::remove_dir_all(&dir);

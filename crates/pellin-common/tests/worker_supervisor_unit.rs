@@ -364,3 +364,51 @@ fn take_store_storage_stats_counts_statuses_and_regular_file_bytes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn read_bounded_json_rejects_symlink_dangling_symlink_directory_and_oversized() {
+    let dir = unique_temp_dir("read_bounded_json_guards");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let valid_path = dir.join("valid.json");
+    let payload = br#"{"ok":true}"#;
+    std::fs::write(&valid_path, payload).unwrap();
+
+    let parsed: serde_json::Value =
+        pellin_common::take_lifecycle::read_bounded_json(&valid_path, payload.len())
+            .expect("exact max_bytes JSON must load");
+    assert_eq!(parsed["ok"], serde_json::json!(true));
+
+    let over_err = pellin_common::take_lifecycle::read_bounded_json::<serde_json::Value>(
+        &valid_path,
+        payload.len() - 1,
+    )
+    .expect_err("oversized JSON must fail");
+    assert_eq!(over_err.kind(), std::io::ErrorKind::InvalidData);
+
+    let dir_err = pellin_common::take_lifecycle::read_bounded_json::<serde_json::Value>(&dir, 1024)
+        .expect_err("directory must fail");
+    assert_eq!(dir_err.kind(), std::io::ErrorKind::InvalidInput);
+
+    #[cfg(unix)]
+    {
+        let live_link = dir.join("live-link.json");
+        std::os::unix::fs::symlink(&valid_path, &live_link).expect("create live symlink");
+        let live_err =
+            pellin_common::take_lifecycle::read_bounded_json::<serde_json::Value>(&live_link, 1024)
+                .expect_err("live symlink must be rejected");
+        assert_eq!(live_err.kind(), std::io::ErrorKind::InvalidInput);
+
+        let dangling_link = dir.join("dangling-link.json");
+        std::os::unix::fs::symlink(dir.join("missing.json"), &dangling_link)
+            .expect("create dangling symlink");
+        let dangling_err = pellin_common::take_lifecycle::read_bounded_json::<serde_json::Value>(
+            &dangling_link,
+            1024,
+        )
+        .expect_err("dangling symlink must be rejected");
+        assert_eq!(dangling_err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
