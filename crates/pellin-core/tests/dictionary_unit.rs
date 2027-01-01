@@ -456,3 +456,44 @@ fn stage_suggestions_from_edit_enforces_staged_sovereignty_and_deduplicates() {
         .stage_suggestions_from_edit("check CLAUD on Eleven Labs", "check Claude on ElevenLabs");
     assert!(repeat.is_empty());
 }
+
+#[test]
+fn preview_suggestions_from_edit_filters_existing_entries_without_mutating() {
+    use pellin_core::dictionary::EditSuggestion;
+
+    let mut store = DictionaryStore::new();
+    store.import_corrections_txt("veeqo -> Veeqo\n", EntryStatus::Active);
+
+    let before_len = store.entries().len();
+    let preview = store.preview_suggestions_from_edit(
+        "open veeqo and claud on eleven labs",
+        "open Veeqo and Claude on ElevenLabs",
+    );
+    assert_eq!(store.entries().len(), before_len, "preview must not mutate");
+    assert_eq!(
+        preview,
+        vec![
+            EditSuggestion {
+                spoken: "claud".to_string(),
+                written: "Claude".to_string(),
+            },
+            EditSuggestion {
+                spoken: "eleven labs".to_string(),
+                written: "ElevenLabs".to_string(),
+            },
+        ]
+    );
+
+    let staged_ids = store.stage_suggestions_from_edit(
+        "open veeqo and claud on eleven labs",
+        "open Veeqo and Claude on ElevenLabs",
+    );
+    assert_eq!(staged_ids.len(), 2);
+
+    // After staging, preview returns empty for the same edit (case-insensitive dedup).
+    let after = store.preview_suggestions_from_edit(
+        "open VEEQO and CLAUD on Eleven Labs",
+        "open Veeqo and Claude on ElevenLabs",
+    );
+    assert!(after.is_empty(), "expected empty preview, got {after:?}");
+}

@@ -3751,3 +3751,158 @@ fn cli_export_takes_supports_txt_markdown_filters_and_dash_terminator() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_record_edit_supports_dry_run_staging_sovereignty_and_guards() {
+    let dir = unique_temp_dir("cli_record_edit");
+    let dict_path = dir.join("dictionary.json");
+
+    // 1. --dry-run previews novel suggestions without creating dictionary.json
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--record-edit",
+            "--dictated",
+            "ask claud about eleven labs",
+            "--edited",
+            "ask Claude about ElevenLabs",
+            "--dry-run",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("run --record-edit --dry-run");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"dry_run\":true"), "got {stdout}");
+    assert!(stdout.contains("\"staged_ids\":[]"), "got {stdout}");
+    assert!(stdout.contains("\"spoken\":\"claud\""), "got {stdout}");
+    assert!(
+        stdout.contains("\"written\":\"ElevenLabs\""),
+        "got {stdout}"
+    );
+    assert!(
+        !dict_path.exists(),
+        "--dry-run must not create dictionary file"
+    );
+
+    // 2. Real --record-edit stages entries as Staged/Suggested (never Active)
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--record-edit",
+            "--dictated=ask claud about eleven labs",
+            "--edited=ask Claude about ElevenLabs",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("run --record-edit");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"dry_run\":false"), "got {stdout}");
+    assert!(
+        !stdout.contains("\"staged_ids\":[]"),
+        "expected staged ids: {stdout}"
+    );
+    assert!(dict_path.exists());
+
+    let store = pellin_core::dictionary::DictionaryStore::load_json(&dict_path).unwrap();
+    assert_eq!(store.entries().len(), 2);
+    assert!(store
+        .entries()
+        .iter()
+        .all(|e| e.status == pellin_core::dictionary::EntryStatus::Staged
+            && e.source == pellin_core::dictionary::EntrySource::Suggested));
+
+    // 3. Repeat --record-edit deduplicates case-insensitively and stages 0 new entries
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--record-edit",
+            "--dictated",
+            "ask CLAUD about Eleven Labs",
+            "--edited",
+            "ask Claude about ElevenLabs",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("run --record-edit repeat");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"staged_ids\":[]"), "got {stdout}");
+    assert!(stdout.contains("\"suggestions\":[]"), "got {stdout}");
+
+    // 4. 0-suggestion edit on a missing dictionary file must not create dictionary.json
+    let empty_dict_path = dir.join("never_created.json");
+    let out = std::process::Command::new(pellin_bin())
+        .args([
+            "--record-edit",
+            "--dictated",
+            "hello world",
+            "--edited",
+            "hello world",
+            "--dictionary",
+        ])
+        .arg(&empty_dict_path)
+        .output()
+        .expect("run --record-edit 0-suggestion");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"staged_ids\":[]"), "got {stdout}");
+    assert!(stdout.contains("\"suggestions\":[]"), "got {stdout}");
+    assert!(
+        !empty_dict_path.exists(),
+        "0-suggestion --record-edit must not create missing dictionary file"
+    );
+
+    // 5. Missing required --edited, empty/whitespace values, duplicate --dry-run,
+    // unknown flags, and unexpected positional args are rejected
+    for bad_args in [
+        vec!["--record-edit", "--dictated", "hello"],
+        vec!["--record-edit", "--dictated", "   ", "--edited", "world"],
+        vec!["--record-edit", "--dictated=hello", "--edited=  "],
+        vec![
+            "--record-edit",
+            "--dictated",
+            "a",
+            "--edited",
+            "b",
+            "--dry-run",
+            "--dry-run",
+        ],
+        vec![
+            "--record-edit",
+            "--dictated",
+            "a",
+            "--edited",
+            "b",
+            "--bogus",
+        ],
+        vec![
+            "--record-edit",
+            "--dictated",
+            "a",
+            "--edited",
+            "b",
+            "extra_positional",
+        ],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --record-edit");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -145,6 +145,15 @@ impl AndroidDictionaryBridge {
         self.commit_active_change(next)
     }
 
+    /// Pure read-only preview of novel candidate replacements inferred from a user's
+    /// post-dictation edit, serialized as a JSON array of `{spoken, written}` objects.
+    /// Never mutates disk or `LiveDictionary`.
+    pub fn preview_user_edit_json(&self, dictated: &str, edited: &str) -> io::Result<String> {
+        let suggestions = self.store.preview_suggestions_from_edit(dictated, edited);
+        serde_json::to_string(&suggestions)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
     /// Infers candidate dictionary suggestions from a user's post-dictation edit,
     /// stages novel entries as `Staged` (`EntrySource::Suggested`), and persists
     /// atomically to disk when at least one new candidate was staged.

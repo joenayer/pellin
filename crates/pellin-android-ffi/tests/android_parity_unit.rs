@@ -1169,3 +1169,43 @@ fn android_take_bridge_export_past_dictations_text_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_dictionary_bridge_preview_user_edit_json_parity() {
+    let dir = temp_dir("android_dict_preview");
+    let dict_path = dir.join("dictionary.json");
+    let mut bridge =
+        pellin_android_ffi::dictionary_bridge::AndroidDictionaryBridge::open(&dict_path)
+            .expect("open bridge");
+
+    let preview_json = bridge
+        .preview_user_edit_json("tell claud hi", "tell Claude hi")
+        .expect("preview_user_edit_json");
+    assert!(
+        preview_json.contains("\"spoken\":\"claud\""),
+        "got {preview_json}"
+    );
+    assert!(
+        preview_json.contains("\"written\":\"Claude\""),
+        "got {preview_json}"
+    );
+    assert_eq!(bridge.staged_count(), 0, "preview must not stage");
+    assert!(!dict_path.exists(), "preview must not create file");
+
+    let staged_json = bridge
+        .record_user_edit_json("tell claud hi", "tell Claude hi")
+        .expect("record_user_edit_json");
+    assert!(
+        staged_json.starts_with('[') && staged_json.len() > 2,
+        "got {staged_json}"
+    );
+    assert_eq!(bridge.staged_count(), 1);
+    assert_eq!(bridge.active_count(), 0, "ADR-003 staged sovereignty");
+
+    let after_json = bridge
+        .preview_user_edit_json("tell CLAUD hi", "tell Claude hi")
+        .expect("preview after stage");
+    assert_eq!(after_json, "[]");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

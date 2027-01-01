@@ -1095,3 +1095,41 @@ fn past_dictations_model_export_filtered_and_store_export_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dictionary_model_preview_edit_suggestions_is_read_only_and_deduplicates() {
+    let dir = unique_temp_dir("dict_preview_edit");
+    let dict_path = dir.join("dictionary.json");
+    let live = std::sync::Arc::new(
+        pellin_core::dictionary::LiveDictionary::try_new(
+            &pellin_core::dictionary::DictionaryStore::new(),
+        )
+        .expect("live"),
+    );
+    let mut model =
+        pellin_ui::sheets::MyWordsModel::load_or_new(&dict_path, live).expect("load_or_new");
+
+    let preview =
+        model.preview_edit_suggestions("ask claud about pellin", "ask Claude about Pellin");
+    assert_eq!(preview.len(), 2);
+    assert_eq!(preview[0].spoken, "claud");
+    assert_eq!(preview[0].written, "Claude");
+    assert!(model.staged_entries().is_empty(), "preview must not stage");
+    assert!(
+        !dict_path.exists(),
+        "preview must not create dictionary file"
+    );
+
+    let staged = model
+        .record_user_edit("ask claud about pellin", "ask Claude about Pellin")
+        .expect("record_user_edit");
+    assert_eq!(staged.len(), 2);
+    assert!(
+        model
+            .preview_edit_suggestions("ask CLAUD about PELLIN", "ask Claude about Pellin")
+            .is_empty(),
+        "already-staged entries must be excluded from preview"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

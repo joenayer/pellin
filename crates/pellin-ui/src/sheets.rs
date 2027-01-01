@@ -378,6 +378,18 @@ impl MyWordsModel {
         self.commit_active_change(next)
     }
 
+    /// Pure read-only preview of novel candidate replacements inferred from a user's
+    /// post-dictation edit, excluding entries already present in `Active` or `Staged`.
+    /// Never mutates disk or `LiveDictionary`.
+    #[must_use]
+    pub fn preview_edit_suggestions(
+        &self,
+        dictated: &str,
+        edited: &str,
+    ) -> Vec<pellin_core::dictionary::EditSuggestion> {
+        self.store.preview_suggestions_from_edit(dictated, edited)
+    }
+
     /// Infers candidate dictionary suggestions from a user's post-dictation edit,
     /// stages novel entries as `Staged` (`EntrySource::Suggested`), and persists
     /// atomically to disk when at least one new candidate was staged.
