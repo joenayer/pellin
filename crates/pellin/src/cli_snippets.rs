@@ -1,0 +1,388 @@
+//! Offline voice snippets CLI subcommands for Pellin (Phase 3 / v0.4.0 Slice 33).
+//!
+//! Provides `--list-snippets`, `--add-snippet`, `--update-snippet`,
+//! `--enable-snippet`, `--disable-snippet`, and `--remove-snippet` backed by
+//! `pellin-ui::sheets::SnippetsModel` (transactional compile -> atomic save -> swap)
+//! and `pellin-core::snippets::SnippetStore` (symlink/size/validation guards).
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::Arc;
+
+use pellin_core::snippets::{LiveSnippets, SnippetEntry, SnippetStore};
+use pellin_ui::sheets::SnippetsModel;
+
+use crate::cli::{
+    assign_unique_flag, assign_unique_path, default_path_from_env_or_exe, escape_json,
+    next_flag_path, parse_single_path_flag, write_stdout,
+};
+
+pub(crate) fn default_snippets_path() -> PathBuf {
+    default_path_from_env_or_exe("PELLIN_SNIPPETS_PATH", "snippets.json")
+}
+
+pub(crate) fn run_list_snippets(snippets_path: Option<&Path>) -> io::Result<SnippetStore> {
+    match snippets_path {
+        Some(path) => SnippetStore::load_json(path),
+        None => match SnippetStore::load_json(&default_snippets_path()) {
+            Ok(store) => Ok(store),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(SnippetStore::new()),
+            Err(err) => Err(err),
+        },
+    }
+}
+
+pub(crate) fn try_handle_snippet_command(args: &[String]) -> bool {
+    match args.first().map(String::as_str) {
+        Some("--list-snippets") => {
+            match parse_single_path_flag(&args[1..], "--snippets")
+                .and_then(|path| run_list_snippets(path.as_deref()))
+                .and_then(|store| write_stdout(&format!("{}\n", format_snippets_json(&store))))
+            {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --list-snippets failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        Some("--add-snippet") => {
+            match parse_add_snippet_cli_args(&args[1..])
+                .and_then(run_add_snippet)
+                .and_then(|(entry, active_patterns)| {
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_snippet_mutation_json(&entry, active_patterns)
+                    ))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --add-snippet failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        Some("--update-snippet") => {
+            match parse_update_snippet_cli_args(&args[1..])
+                .and_then(run_update_snippet)
+                .and_then(|(entry, active_patterns)| {
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_snippet_mutation_json(&entry, active_patterns)
+                    ))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --update-snippet failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        Some("--enable-snippet") => {
+            match parse_snippet_id_cli_args(&args[1..], "--enable-snippet").and_then(
+                |(id, snip_path)| {
+                    let active = run_set_snippet_enabled(&id, &snip_path, true)?;
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_snippet_id_action_json("enabled_id", &id, active)
+                    ))
+                },
+            ) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --enable-snippet failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        Some("--disable-snippet") => {
+            match parse_snippet_id_cli_args(&args[1..], "--disable-snippet").and_then(
+                |(id, snip_path)| {
+                    let active = run_set_snippet_enabled(&id, &snip_path, false)?;
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_snippet_id_action_json("disabled_id", &id, active)
+                    ))
+                },
+            ) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --disable-snippet failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        Some("--remove-snippet") => {
+            match parse_snippet_id_cli_args(&args[1..], "--remove-snippet").and_then(
+                |(id, snip_path)| {
+                    let active = run_remove_snippet(&id, &snip_path)?;
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_snippet_id_action_json("removed_id", &id, active)
+                    ))
+                },
+            ) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --remove-snippet failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+struct AddSnippetArgs {
+    trigger: String,
+    expansion: String,
+    snippets_path: PathBuf,
+    disabled: bool,
+}
+
+struct UpdateSnippetArgs {
+    id: String,
+    trigger: String,
+    expansion: String,
+    snippets_path: PathBuf,
+}
+
+fn parse_add_snippet_cli_args(args: &[String]) -> io::Result<AddSnippetArgs> {
+    let mut snippets_path: Option<PathBuf> = None;
+    let mut disabled = false;
+    let mut positional: Vec<String> = Vec::new();
+    let mut after_double_dash = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+            i += 1;
+        } else if !after_double_dash && arg == "--snippets" {
+            let val = next_flag_path(args, i, "--snippets", "file")?;
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 2;
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--snippets="))
+            .flatten()
+        {
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 1;
+        } else if !after_double_dash && arg == "--disabled" {
+            assign_unique_flag(&mut disabled, "--disabled")?;
+            i += 1;
+        } else if !after_double_dash && arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else if positional.len() < 2 {
+            positional.push(arg.to_string());
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected extra argument `{arg}`"),
+            ));
+        }
+    }
+
+    if positional.len() < 2 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "`--add-snippet` requires `<trigger>` and `<expansion>`",
+        ));
+    }
+
+    let expansion = positional.pop().unwrap_or_default();
+    let trigger = positional.pop().unwrap_or_default();
+    Ok(AddSnippetArgs {
+        trigger,
+        expansion,
+        snippets_path: snippets_path.unwrap_or_else(default_snippets_path),
+        disabled,
+    })
+}
+
+fn parse_update_snippet_cli_args(args: &[String]) -> io::Result<UpdateSnippetArgs> {
+    let mut snippets_path: Option<PathBuf> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut after_double_dash = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+            i += 1;
+        } else if !after_double_dash && arg == "--snippets" {
+            let val = next_flag_path(args, i, "--snippets", "file")?;
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 2;
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--snippets="))
+            .flatten()
+        {
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 1;
+        } else if !after_double_dash && arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else if positional.len() < 3 {
+            positional.push(arg.to_string());
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected extra argument `{arg}`"),
+            ));
+        }
+    }
+
+    if positional.len() < 3 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "`--update-snippet` requires `<id>`, `<trigger>`, and `<expansion>`",
+        ));
+    }
+
+    let expansion = positional.pop().unwrap_or_default();
+    let trigger = positional.pop().unwrap_or_default();
+    let id = positional.pop().unwrap_or_default();
+    if id.trim().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "`--update-snippet` requires a non-empty snippet ID",
+        ));
+    }
+
+    Ok(UpdateSnippetArgs {
+        id,
+        trigger,
+        expansion,
+        snippets_path: snippets_path.unwrap_or_else(default_snippets_path),
+    })
+}
+
+fn parse_snippet_id_cli_args(args: &[String], command: &str) -> io::Result<(String, PathBuf)> {
+    let mut id: Option<String> = None;
+    let mut snippets_path: Option<PathBuf> = None;
+    let mut after_double_dash = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+            i += 1;
+        } else if !after_double_dash && arg == "--snippets" {
+            let val = next_flag_path(args, i, "--snippets", "file")?;
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 2;
+        } else if let Some(val) = (!after_double_dash)
+            .then(|| arg.strip_prefix("--snippets="))
+            .flatten()
+        {
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 1;
+        } else if !after_double_dash && arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else if id.is_none() {
+            if arg.trim().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{command} requires a non-empty snippet ID"),
+                ));
+            }
+            id = Some(arg.to_string());
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected extra argument `{arg}`"),
+            ));
+        }
+    }
+
+    let id = id.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{command} requires a snippet ID"),
+        )
+    })?;
+    Ok((id, snippets_path.unwrap_or_else(default_snippets_path)))
+}
+
+fn run_add_snippet(spec: AddSnippetArgs) -> io::Result<(SnippetEntry, usize)> {
+    let live = Arc::new(LiveSnippets::empty());
+    let mut model = SnippetsModel::load_or_new(&spec.snippets_path, live)?;
+    let entry = model.add_snippet_with_enabled(&spec.trigger, &spec.expansion, !spec.disabled)?;
+    Ok((entry, model.active_pattern_count()))
+}
+
+fn run_update_snippet(spec: UpdateSnippetArgs) -> io::Result<(SnippetEntry, usize)> {
+    let live = Arc::new(LiveSnippets::empty());
+    let mut model = SnippetsModel::load_or_new(&spec.snippets_path, live)?;
+    let entry = model.update_snippet(&spec.id, &spec.trigger, &spec.expansion)?;
+    Ok((entry, model.active_pattern_count()))
+}
+
+fn run_set_snippet_enabled(id: &str, snippets_path: &Path, enabled: bool) -> io::Result<usize> {
+    let live = Arc::new(LiveSnippets::empty());
+    let mut model = SnippetsModel::load_or_new(snippets_path, live)?;
+    model.set_enabled(id, enabled)?;
+    Ok(model.active_pattern_count())
+}
+
+fn run_remove_snippet(id: &str, snippets_path: &Path) -> io::Result<usize> {
+    let live = Arc::new(LiveSnippets::empty());
+    let mut model = SnippetsModel::load_or_new(snippets_path, live)?;
+    model.remove_snippet(id)?;
+    Ok(model.active_pattern_count())
+}
+
+fn format_snippet_entry_json(entry: &SnippetEntry) -> String {
+    format!(
+        "{{\"id\":\"{}\",\"trigger\":\"{}\",\"expansion\":\"{}\",\"enabled\":{}}}",
+        escape_json(&entry.id),
+        escape_json(&entry.trigger),
+        escape_json(&entry.expansion),
+        entry.enabled
+    )
+}
+
+fn format_snippets_json(store: &SnippetStore) -> String {
+    let items: Vec<String> = store
+        .entries()
+        .iter()
+        .map(format_snippet_entry_json)
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+fn format_snippet_mutation_json(entry: &SnippetEntry, active_patterns: usize) -> String {
+    format!(
+        "{{\"snippet\":{},\"active_patterns\":{active_patterns}}}",
+        format_snippet_entry_json(entry)
+    )
+}
+
+fn format_snippet_id_action_json(key: &str, id: &str, active_patterns: usize) -> String {
+    format!(
+        "{{\"{key}\":\"{}\",\"active_patterns\":{active_patterns}}}",
+        escape_json(id)
+    )
+}

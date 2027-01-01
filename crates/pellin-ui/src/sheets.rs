@@ -391,12 +391,32 @@ impl SnippetsModel {
         self.live.pattern_count()
     }
 
-    /// Adds a new enabled snippet, persists atomically, and hot-reloads `LiveSnippets`.
-    pub fn add_snippet(&mut self, trigger: &str, expansion: &str) -> io::Result<SnippetEntry> {
+    /// Adds a new snippet with an explicit initial `enabled` state, persists atomically
+    /// in a single transaction, and hot-reloads `LiveSnippets`.
+    pub fn add_snippet_with_enabled(
+        &mut self,
+        trigger: &str,
+        expansion: &str,
+        enabled: bool,
+    ) -> io::Result<SnippetEntry> {
         let mut next = self.store.clone();
-        let entry = next.add_snippet(trigger, expansion)?;
+        let mut entry = next.add_snippet(trigger, expansion)?;
+        if !enabled {
+            if !next.set_enabled(&entry.id, false) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("snippet not found: {}", entry.id),
+                ));
+            }
+            entry.enabled = false;
+        }
         self.commit_change(next)?;
         Ok(entry)
+    }
+
+    /// Adds a new enabled snippet, persists atomically, and hot-reloads `LiveSnippets`.
+    pub fn add_snippet(&mut self, trigger: &str, expansion: &str) -> io::Result<SnippetEntry> {
+        self.add_snippet_with_enabled(trigger, expansion, true)
     }
 
     /// Updates an existing snippet's trigger and expansion in place, persists atomically,
