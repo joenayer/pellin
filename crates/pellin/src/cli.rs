@@ -1,5 +1,5 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
-//! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--show-settings`,
+//! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--clear-takes`, `--show-settings`,
 //! `--update-settings`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
 //! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--remove-word`,
 //! `--postprocess`).
@@ -123,6 +123,20 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --prune-takes failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--clear-takes" => {
+            match parse_clear_takes_cli_args(&args[1..])
+                .and_then(|spec| run_clear_takes(&spec))
+                .and_then(|report| {
+                    write_stdout(&format!("{}\n", format_prune_report_json(&report)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --clear-takes failed: {err}");
                     process::exit(1);
                 }
             }
@@ -861,6 +875,86 @@ fn run_prune_takes(takes_dir: &Path, settings_path: Option<&Path>) -> io::Result
         return Ok(PruneReport::default());
     }
     TakeStore::new(takes_dir)?.prune_takes(policy)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ClearTakesSpec {
+    takes_dir: PathBuf,
+    status_filter: Option<TakeStatus>,
+    include_orphaned: bool,
+}
+
+fn parse_clear_takes_cli_args(args: &[String]) -> io::Result<ClearTakesSpec> {
+    let mut takes_dir: Option<PathBuf> = None;
+    let mut status_filter: Option<TakeStatus> = None;
+    let mut include_orphaned = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--takes-dir" {
+            let val = next_flag_path(args, i, "--takes-dir", "directory")?;
+            assign_unique_path(&mut takes_dir, "--takes-dir", val, "directory")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--takes-dir=") {
+            assign_unique_path(&mut takes_dir, "--takes-dir", val, "directory")?;
+            i += 1;
+        } else if arg == "--status" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--status requires a take status value (delivered|failed|orphaned)",
+                )
+            })?;
+            parse_status_filter_flag(&mut status_filter, val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--status=") {
+            parse_status_filter_flag(&mut status_filter, val)?;
+            i += 1;
+        } else if arg == "--include-orphaned" {
+            if include_orphaned {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "duplicate `--include-orphaned` flag",
+                ));
+            }
+            include_orphaned = true;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected positional argument `{arg}` for `--clear-takes`"),
+            ));
+        }
+    }
+
+    if matches!(
+        status_filter,
+        Some(TakeStatus::Recording | TakeStatus::PendingDecode)
+    ) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to clear active in-flight takes (`recording` or `pending_decode`)",
+        ));
+    }
+
+    Ok(ClearTakesSpec {
+        takes_dir: takes_dir.unwrap_or_else(default_takes_dir),
+        status_filter,
+        include_orphaned,
+    })
+}
+
+fn run_clear_takes(spec: &ClearTakesSpec) -> io::Result<PruneReport> {
+    if !takes_dir_exists(&spec.takes_dir)? {
+        return Ok(PruneReport::default());
+    }
+    TakeStore::new(&spec.takes_dir)?.clear_takes(spec.status_filter, spec.include_orphaned)
 }
 
 fn run_show_settings(settings_path: Option<&Path>) -> io::Result<SettingsModel> {

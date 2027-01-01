@@ -444,6 +444,40 @@ impl AndroidTakeBridge {
         self.store.prune_takes(policy)
     }
 
+    /// Clears past takes matching `status_filter` while unconditionally preserving active takes,
+    /// and preserving `Orphaned` takes unless `include_orphaned` is `true` or
+    /// `status_filter == Some(TakeStatus::Orphaned)`.
+    pub fn clear_takes(
+        &self,
+        status_filter: Option<TakeStatus>,
+        include_orphaned: bool,
+    ) -> io::Result<PruneReport> {
+        let _guard = self.lock_ops();
+        self.store.clear_takes(status_filter, include_orphaned)
+    }
+
+    /// Parses an optional snake_case status token (`delivered`, `failed`, `orphaned`), runs
+    /// [`Self::clear_takes`], and serializes the resulting [`PruneReport`] as JSON for Android
+    /// Kotlin/JNI callers.
+    pub fn clear_takes_json(
+        &self,
+        status_filter: Option<&str>,
+        include_orphaned: bool,
+    ) -> io::Result<String> {
+        let parsed_status = match status_filter {
+            Some(raw) => Some(TakeStatus::parse_str(raw).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("invalid take status filter: {raw:?}"),
+                )
+            })?),
+            None => None,
+        };
+        let report = self.clear_takes(parsed_status, include_orphaned)?;
+        serde_json::to_string(&report)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
     /// Runs [`Self::prune_takes`] and serializes the resulting [`PruneReport`] as JSON
     /// for Android Kotlin/JNI callers.
     pub fn prune_takes_json(&self, policy: TakeRetentionPolicy) -> io::Result<String> {

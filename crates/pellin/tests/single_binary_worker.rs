@@ -4609,3 +4609,198 @@ fn cli_approve_and_reject_all_words_batch_review_and_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_clear_takes_filters_status_and_protects_active_and_orphaned() {
+    let dir = unique_temp_dir("cli_clear_takes");
+    let missing_dir = dir.join("does_not_exist");
+    let missing_str = missing_dir.to_string_lossy().to_string();
+
+    // Non-existent takes dir returns empty PruneReport without creating the directory.
+    let empty_out = std::process::Command::new(pellin_bin())
+        .args(["--clear-takes", "--takes-dir", &missing_str])
+        .output()
+        .expect("run --clear-takes missing dir");
+    assert!(
+        empty_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&empty_out.stderr)
+    );
+    let empty_json = String::from_utf8_lossy(&empty_out.stdout);
+    assert!(
+        empty_json.contains("\"deleted_take_ids\":[]"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"reclaimed_bytes\":0"),
+        "got {empty_json}"
+    );
+    assert!(!missing_dir.exists(), "must not create missing takes dir");
+
+    let takes_dir = dir.join("takes");
+    let takes_str = takes_dir.to_string_lossy().to_string();
+    let store = pellin_common::take_lifecycle::TakeStore::new(&takes_dir).expect("store");
+    let wav = vec![0x52u8; pellin_common::take_lifecycle::MIN_WAV_BYTES + 48];
+
+    store.begin_recording("take_pending").expect("begin");
+    store.commit_audio("take_pending", &wav).expect("commit");
+    store.begin_recording("take_orph").expect("begin");
+    store.commit_audio("take_orph", &wav).expect("commit");
+    store
+        .mark_orphaned("take_orph", "crash".to_string())
+        .expect("orphan");
+    store.begin_recording("take_fail").expect("begin");
+    store.commit_audio("take_fail", &wav).expect("commit");
+    store
+        .mark_failed("take_fail", "empty".to_string())
+        .expect("fail");
+    store.begin_recording("take_del").expect("begin");
+    store.commit_audio("take_del", &wav).expect("commit");
+    store
+        .mark_delivered("take_del", "hello".to_string(), "hello".to_string())
+        .expect("deliver");
+
+    // 1. Clear only failed takes.
+    let fail_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--clear-takes",
+            "--takes-dir",
+            &takes_str,
+            "--status",
+            "failed",
+        ])
+        .output()
+        .expect("run --clear-takes --status failed");
+    assert!(
+        fail_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&fail_out.stderr)
+    );
+    let fail_json = String::from_utf8_lossy(&fail_out.stdout);
+    assert!(
+        fail_json.contains("\"deleted_take_ids\":[\"take_fail\"]"),
+        "got {fail_json}"
+    );
+    assert!(
+        fail_json.contains("\"preserved_orphaned\":1"),
+        "got {fail_json}"
+    );
+    assert!(
+        fail_json.contains("\"preserved_active\":1"),
+        "got {fail_json}"
+    );
+
+    // 2. Default clear removes delivered, preserves orphaned & active.
+    let del_out = std::process::Command::new(pellin_bin())
+        .args(["--clear-takes", &format!("--takes-dir={takes_str}")])
+        .output()
+        .expect("run --clear-takes default");
+    assert!(
+        del_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&del_out.stderr)
+    );
+    let del_json = String::from_utf8_lossy(&del_out.stdout);
+    assert!(
+        del_json.contains("\"deleted_take_ids\":[\"take_del\"]"),
+        "got {del_json}"
+    );
+    assert!(
+        del_json.contains("\"preserved_orphaned\":1"),
+        "got {del_json}"
+    );
+    assert!(
+        del_json.contains("\"preserved_active\":1"),
+        "got {del_json}"
+    );
+
+    // 3. --include-orphaned clears orphaned while preserving active.
+    let orph_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--clear-takes",
+            "--takes-dir",
+            &takes_str,
+            "--include-orphaned",
+        ])
+        .output()
+        .expect("run --clear-takes --include-orphaned");
+    assert!(
+        orph_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&orph_out.stderr)
+    );
+    let orph_json = String::from_utf8_lossy(&orph_out.stdout);
+    assert!(
+        orph_json.contains("\"deleted_take_ids\":[\"take_orph\"]"),
+        "got {orph_json}"
+    );
+    assert!(
+        orph_json.contains("\"preserved_orphaned\":0"),
+        "got {orph_json}"
+    );
+    assert!(
+        orph_json.contains("\"preserved_active\":1"),
+        "got {orph_json}"
+    );
+    assert_eq!(store.list_all().expect("list").len(), 1);
+
+    // 4. Guards: active statuses, invalid status, unknown flag, extra positional, duplicate flags.
+    for bad_args in [
+        vec![
+            "--clear-takes",
+            "--takes-dir",
+            &takes_str,
+            "--status",
+            "recording",
+        ],
+        vec![
+            "--clear-takes",
+            "--takes-dir",
+            &takes_str,
+            "--status=pending_decode",
+        ],
+        vec![
+            "--clear-takes",
+            "--takes-dir",
+            &takes_str,
+            "--status",
+            "bogus",
+        ],
+        vec!["--clear-takes", "--takes-dir", &takes_str, "--bogus"],
+        vec!["--clear-takes", "--takes-dir", &takes_str, "extra"],
+        vec![
+            "--clear-takes",
+            "--takes-dir",
+            &takes_str,
+            "--takes-dir",
+            &takes_str,
+        ],
+        vec![
+            "--clear-takes",
+            "--takes-dir",
+            &takes_str,
+            "--status",
+            "delivered",
+            "--status",
+            "failed",
+        ],
+        vec![
+            "--clear-takes",
+            "--takes-dir",
+            &takes_str,
+            "--include-orphaned",
+            "--include-orphaned",
+        ],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --clear-takes");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

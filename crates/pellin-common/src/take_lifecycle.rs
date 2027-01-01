@@ -668,6 +668,85 @@ impl TakeStore {
         })
     }
 
+    /// Clears past takes matching `status_filter` while unconditionally preserving active
+    /// (`Recording`, `PendingDecode`) takes.
+    ///
+    /// When `status_filter` is `None`, clears all `Delivered` and `Failed` takes and preserves
+    /// `Orphaned` takes unless `include_orphaned` is `true`. Explicitly passing
+    /// `Some(TakeStatus::Orphaned)` clears `Orphaned` takes directly. Explicitly passing an
+    /// active status (`Recording` or `PendingDecode`) fails closed with `InvalidInput`.
+    pub fn clear_takes(
+        &self,
+        status_filter: Option<TakeStatus>,
+        include_orphaned: bool,
+    ) -> io::Result<PruneReport> {
+        if matches!(
+            status_filter,
+            Some(TakeStatus::Recording | TakeStatus::PendingDecode)
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing to clear active in-flight takes (`recording` or `pending_decode`)",
+            ));
+        }
+
+        let records = self.list_all()?;
+        let mut preserved_orphaned = 0usize;
+        let mut preserved_active = 0usize;
+        let mut to_delete: Vec<String> = Vec::new();
+
+        for rec in records {
+            match rec.status {
+                TakeStatus::Recording | TakeStatus::PendingDecode => {
+                    preserved_active += 1;
+                }
+                TakeStatus::Orphaned => {
+                    let should_delete = status_filter == Some(TakeStatus::Orphaned)
+                        || (status_filter.is_none() && include_orphaned);
+                    if should_delete {
+                        to_delete.push(rec.take_id);
+                    } else {
+                        preserved_orphaned += 1;
+                    }
+                }
+                TakeStatus::Delivered => {
+                    if status_filter.is_none() || status_filter == Some(TakeStatus::Delivered) {
+                        to_delete.push(rec.take_id);
+                    }
+                }
+                TakeStatus::Failed => {
+                    if status_filter.is_none() || status_filter == Some(TakeStatus::Failed) {
+                        to_delete.push(rec.take_id);
+                    }
+                }
+            }
+        }
+
+        let mut deleted_take_ids = Vec::with_capacity(to_delete.len());
+        let mut reclaimed_bytes = 0u64;
+        for id in to_delete {
+            match self.delete_take(&id) {
+                Ok(freed) => {
+                    reclaimed_bytes = reclaimed_bytes.saturating_add(freed);
+                    deleted_take_ids.push(id);
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+                    preserved_active += 1;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        Ok(PruneReport {
+            deleted_take_ids,
+            reclaimed_bytes,
+            preserved_orphaned,
+            preserved_active,
+        })
+    }
+
     /// Computes a read-only storage and status summary across all valid takes in the store.
     pub fn storage_stats(&self) -> io::Result<TakeStorageStats> {
         let records = self.list_all()?;
@@ -1163,6 +1242,121 @@ mod tests {
             !ws_txt.contains("(no transcript)"),
             "must not emit placeholder when raw_text is non-empty: {ws_txt}"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_takes_respects_status_filter_and_protects_active_and_orphaned_by_default() {
+        let dir = std::env::temp_dir().join(format!(
+            "pellin_clear_takes_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = TakeStore::new(&dir).unwrap();
+
+        // Empty store is a clean no-op.
+        let empty = store.clear_takes(None, false).unwrap();
+        assert!(empty.deleted_take_ids.is_empty());
+        assert_eq!(empty.reclaimed_bytes, 0);
+        assert_eq!(empty.preserved_orphaned, 0);
+        assert_eq!(empty.preserved_active, 0);
+
+        let wav = vec![0x52u8; MIN_WAV_BYTES + 64];
+        // Active: Recording
+        store.begin_recording("take_rec").unwrap();
+        // Active: PendingDecode
+        store.begin_recording("take_pending").unwrap();
+        store.commit_audio("take_pending", &wav).unwrap();
+        // Orphaned
+        store.begin_recording("take_orph").unwrap();
+        store.commit_audio("take_orph", &wav).unwrap();
+        store
+            .mark_orphaned("take_orph", "worker crash".to_string())
+            .unwrap();
+        // Failed
+        store.begin_recording("take_fail").unwrap();
+        store.commit_audio("take_fail", &wav).unwrap();
+        store
+            .mark_failed("take_fail", "empty audio".to_string())
+            .unwrap();
+        // Delivered x2
+        for id in ["take_del_1", "take_del_2"] {
+            store.begin_recording(id).unwrap();
+            store.commit_audio(id, &wav).unwrap();
+            store
+                .mark_delivered(id, "hello".to_string(), "hello".to_string())
+                .unwrap();
+        }
+
+        // Explicitly targeting active statuses must fail closed with InvalidInput.
+        for active_status in [TakeStatus::Recording, TakeStatus::PendingDecode] {
+            let err = store
+                .clear_takes(Some(active_status), true)
+                .expect_err("must refuse active status clear");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
+        assert_eq!(store.list_all().unwrap().len(), 6);
+
+        // Clear only Failed.
+        let fail_rep = store.clear_takes(Some(TakeStatus::Failed), false).unwrap();
+        assert_eq!(fail_rep.deleted_take_ids, vec!["take_fail".to_string()]);
+        assert!(fail_rep.reclaimed_bytes > 0);
+        assert_eq!(fail_rep.preserved_orphaned, 1);
+        assert_eq!(fail_rep.preserved_active, 2);
+
+        // Default clear (None, include_orphaned = false): clears Delivered, preserves Orphaned & Active.
+        let del_rep = store.clear_takes(None, false).unwrap();
+        assert_eq!(del_rep.deleted_take_ids.len(), 2);
+        assert!(del_rep.deleted_take_ids.contains(&"take_del_1".to_string()));
+        assert!(del_rep.deleted_take_ids.contains(&"take_del_2".to_string()));
+        assert!(del_rep.reclaimed_bytes > 0);
+        assert_eq!(del_rep.preserved_orphaned, 1);
+        assert_eq!(del_rep.preserved_active, 2);
+        assert!(store.load_record("take_orph").is_ok());
+
+        // Explicit Orphaned status clears Orphaned while still preserving Active.
+        let orph_rep = store
+            .clear_takes(Some(TakeStatus::Orphaned), false)
+            .unwrap();
+        assert_eq!(orph_rep.deleted_take_ids, vec!["take_orph".to_string()]);
+        assert!(orph_rep.reclaimed_bytes > 0);
+        assert_eq!(orph_rep.preserved_orphaned, 0);
+        assert_eq!(orph_rep.preserved_active, 2);
+
+        // Re-seed Delivered + Orphaned and clear all with include_orphaned = true.
+        store.begin_recording("take_del_3").unwrap();
+        store.commit_audio("take_del_3", &wav).unwrap();
+        store
+            .mark_delivered("take_del_3", "hi".to_string(), "hi".to_string())
+            .unwrap();
+        store.begin_recording("take_orph_2").unwrap();
+        store.commit_audio("take_orph_2", &wav).unwrap();
+        store
+            .mark_orphaned("take_orph_2", "crash".to_string())
+            .unwrap();
+
+        let all_rep = store.clear_takes(None, true).unwrap();
+        assert_eq!(all_rep.deleted_take_ids.len(), 2);
+        assert!(all_rep.deleted_take_ids.contains(&"take_del_3".to_string()));
+        assert!(all_rep
+            .deleted_take_ids
+            .contains(&"take_orph_2".to_string()));
+        assert_eq!(all_rep.preserved_orphaned, 0);
+        assert_eq!(all_rep.preserved_active, 2);
+
+        let remaining: Vec<String> = store
+            .list_all()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.take_id)
+            .collect();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.contains(&"take_rec".to_string()));
+        assert!(remaining.contains(&"take_pending".to_string()));
 
         let _ = fs::remove_dir_all(&dir);
     }

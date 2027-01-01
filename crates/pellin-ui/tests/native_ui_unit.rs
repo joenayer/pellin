@@ -1338,3 +1338,72 @@ fn my_words_model_batch_approve_and_reject_all_staged_enforce_sovereignty() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn past_dictations_model_clear_takes_refreshes_rows_and_preserves_protected_takes() {
+    let dir = unique_temp_dir("past_dictations_clear");
+    let store = pellin_common::take_lifecycle::TakeStore::new(&dir).expect("take store");
+    let wav = vec![0x52u8; pellin_common::take_lifecycle::MIN_WAV_BYTES + 32];
+
+    store.begin_recording("take_pending").expect("begin");
+    store.commit_audio("take_pending", &wav).expect("commit");
+
+    store.begin_recording("take_orph").expect("begin");
+    store.commit_audio("take_orph", &wav).expect("commit");
+    store
+        .mark_orphaned("take_orph", "worker crash".to_string())
+        .expect("orphan");
+
+    store.begin_recording("take_fail").expect("begin");
+    store.commit_audio("take_fail", &wav).expect("commit");
+    store
+        .mark_failed("take_fail", "empty audio".to_string())
+        .expect("fail");
+
+    store.begin_recording("take_del").expect("begin");
+    store.commit_audio("take_del", &wav).expect("commit");
+    store
+        .mark_delivered("take_del", "hello".to_string(), "hello".to_string())
+        .expect("deliver");
+
+    let mut model = pellin_ui::sheets::PastDictationsModel::new();
+    model.refresh(&store).expect("refresh");
+    assert_eq!(model.rows().len(), 4);
+    assert_eq!(model.orphaned_count(), 1);
+
+    // Refuses active status filter.
+    let err = model
+        .clear_takes(
+            &store,
+            Some(pellin_common::take_lifecycle::TakeStatus::Recording),
+            true,
+        )
+        .expect_err("must reject Recording clear");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(model.rows().len(), 4);
+
+    // Default clear removes Delivered + Failed and refreshes rows + stats in lockstep.
+    let report = model
+        .clear_takes(&store, None, false)
+        .expect("clear default");
+    assert_eq!(report.deleted_take_ids.len(), 2);
+    assert_eq!(report.preserved_orphaned, 1);
+    assert_eq!(report.preserved_active, 1);
+    assert_eq!(model.rows().len(), 2);
+    assert_eq!(model.storage_stats().total_takes, 2);
+    assert_eq!(model.orphaned_count(), 1);
+
+    // Clear with include_orphaned = true removes Orphaned while preserving PendingDecode.
+    let report2 = model
+        .clear_takes(&store, None, true)
+        .expect("clear include orphaned");
+    assert_eq!(report2.deleted_take_ids, vec!["take_orph".to_string()]);
+    assert_eq!(report2.preserved_orphaned, 0);
+    assert_eq!(report2.preserved_active, 1);
+    assert_eq!(model.rows().len(), 1);
+    assert_eq!(model.rows()[0].take_id, "take_pending");
+    assert_eq!(model.orphaned_count(), 0);
+    assert_eq!(model.storage_stats().total_takes, 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
