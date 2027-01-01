@@ -2073,8 +2073,59 @@ fn cli_update_settings_persists_partial_updates_and_enforces_guards() {
         "unexpected partial json: {partial_json}"
     );
 
-    // 3) Guard cases: no-op, invalid values, duplicates, unknown/positional args, leading-dash, Unix symlinks.
+    // 2b) PELLIN_SETTINGS_PATH env fallback when --settings is omitted.
+    let env_settings_path = dir.join("env-settings.json");
+    let out_env = std::process::Command::new(pellin_bin())
+        .env("PELLIN_SETTINGS_PATH", &env_settings_path)
+        .args(["--update-settings", "--engine=cohere-2-nano"])
+        .output()
+        .expect("run --update-settings via PELLIN_SETTINGS_PATH");
+    assert!(
+        out_env.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_env.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out_env.stdout).contains(r#""engine":"cohere-2-nano""#),
+        "env fallback must persist updated engine"
+    );
+    assert!(
+        env_settings_path.exists(),
+        "PELLIN_SETTINGS_PATH target must be created"
+    );
+
+    let before_bytes = std::fs::read(&settings_path).expect("read existing settings bytes");
+
+    // 3) Guard cases: no-op, invalid values (including leading `+`), missing values, duplicates, unknown/positional args, leading-dash, Unix symlinks.
     let mut failing_cases: Vec<(Vec<std::ffi::OsString>, &str)> = vec![
+        (
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                settings_path.as_os_str().to_os_string(),
+                "--max-delivered".into(),
+                "+5".into(),
+            ],
+            "invalid value `+5` for `--max-delivered`",
+        ),
+        (
+            vec![
+                "--update-settings".into(),
+                "--settings".into(),
+                missing_settings.as_os_str().to_os_string(),
+                "--max-wav-bytes".into(),
+                "+100".into(),
+            ],
+            "invalid value `+100` for `--max-wav-bytes`",
+        ),
+        (
+            vec!["--update-settings".into(), "--engine".into()],
+            "missing value for `--engine`",
+        ),
+        (
+            vec!["--update-settings".into(), "--settings".into()],
+            "--settings requires a non-empty file path",
+        ),
         (
             vec![
                 "--update-settings".into(),
@@ -2239,6 +2290,232 @@ fn cli_update_settings_persists_partial_updates_and_enforces_guards() {
     assert!(
         !missing_settings.exists(),
         "failing --update-settings calls must not create missing settings file"
+    );
+    assert_eq!(
+        std::fs::read(&settings_path).expect("re-read existing settings bytes"),
+        before_bytes,
+        "failing --update-settings call must leave existing settings.json byte-for-byte unmodified"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_add_word_creates_active_or_staged_entry_and_enforces_guards() {
+    let dir = unique_temp_dir("cli_add_word");
+    let dict_path = dir.join("dictionary.json");
+    let missing_dict = dir.join("missing-dict.json");
+
+    // 1) Add Active entry with custom spoken variants, --case-sensitive, and --substring.
+    let out_active = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-word",
+            "Veeqo",
+            "--spoken",
+            "veeqo",
+            "--spoken=vico",
+            "--spoken",
+            "veeqo",
+            "--case-sensitive",
+            "--substring",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("run --add-word active");
+    assert!(
+        out_active.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_active.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_active.stdout).trim(),
+        r#"{"added_id":"veeqo-1","written":"Veeqo","status":"active","enabled":true,"total_entries":1}"#
+    );
+
+    // 2) Second process adding same written term gets collision-free ID (`veeqo-2`).
+    let out_second = std::process::Command::new(pellin_bin())
+        .arg("--add-word")
+        .arg(format!("--dictionary={}", dict_path.display()))
+        .arg("Veeqo")
+        .output()
+        .expect("run --add-word second");
+    assert!(
+        out_second.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_second.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_second.stdout).trim(),
+        r#"{"added_id":"veeqo-2","written":"Veeqo","status":"active","enabled":true,"total_entries":2}"#
+    );
+
+    // 3) Add Staged + disabled entry with explicit --id and default spoken (`[written]`).
+    let out_staged = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-word",
+            "Kling",
+            "--id",
+            "custom-kling",
+            "--staged",
+            "--disabled",
+            "--dictionary",
+        ])
+        .arg(&dict_path)
+        .output()
+        .expect("run --add-word staged");
+    assert!(
+        out_staged.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_staged.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out_staged.stdout).trim(),
+        r#"{"added_id":"custom-kling","written":"Kling","status":"staged","enabled":false,"total_entries":3}"#
+    );
+
+    // Verify stored fields via --list-words.
+    let out_list = std::process::Command::new(pellin_bin())
+        .args(["--list-words", "--dictionary"])
+        .arg(&dict_path)
+        .output()
+        .expect("run --list-words after --add-word");
+    assert!(out_list.status.success());
+    let list_json = String::from_utf8_lossy(&out_list.stdout);
+    assert!(
+        list_json.contains(r#""id":"veeqo-1","spoken":["veeqo","vico"],"written":"Veeqo","case_sensitive":true,"whole_word":false,"enabled":true,"status":"active","source":"manual""#),
+        "unexpected veeqo-1 entry: {list_json}"
+    );
+    assert!(
+        list_json.contains(r#""id":"custom-kling","spoken":["Kling"],"written":"Kling","case_sensitive":false,"whole_word":true,"enabled":false,"status":"staged","source":"suggested""#),
+        "unexpected custom-kling entry: {list_json}"
+    );
+
+    let before_bytes = std::fs::read(&dict_path).expect("read dict bytes");
+
+    // 4) Guard cases: missing/blank written, empty spoken, duplicate ID, duplicate flags, leading-dash dict, unknown/extra args, Unix symlinks.
+    let mut failing_cases: Vec<(Vec<std::ffi::OsString>, &str)> = vec![
+        (
+            vec!["--add-word".into()],
+            "missing written word for `--add-word`",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "   ".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "written word must not be empty",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--spoken".into(),
+                "  ".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "spoken variant must not be empty",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Kling2".into(),
+                "--id".into(),
+                "custom-kling".into(),
+                "--dictionary".into(),
+                dict_path.as_os_str().to_os_string(),
+            ],
+            "dictionary entry with id `custom-kling` already exists",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--staged".into(),
+                "--staged".into(),
+                "--dictionary".into(),
+                missing_dict.as_os_str().to_os_string(),
+            ],
+            "duplicate `--staged` flag",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--dictionary".into(),
+                "--bogus".into(),
+            ],
+            "invalid value `--bogus` for `--dictionary`",
+        ),
+        (
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--dictionary= --bogus".into(),
+            ],
+            "invalid value ` --bogus` for `--dictionary`",
+        ),
+        (
+            vec!["--add-word".into(), "Alpha".into(), "--unknown".into()],
+            "unknown argument `--unknown`",
+        ),
+        (
+            vec!["--add-word".into(), "Alpha".into(), "Extra".into()],
+            "unexpected extra argument `Extra`",
+        ),
+    ];
+    #[cfg(unix)]
+    {
+        let dict_link = dir.join("dict-link.json");
+        std::os::unix::fs::symlink(&dict_path, &dict_link).expect("dict symlink");
+        let dangling_link = dir.join("dangling-link.json");
+        std::os::unix::fs::symlink(&missing_dict, &dangling_link).expect("dangling symlink");
+        failing_cases.push((
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--dictionary".into(),
+                dict_link.as_os_str().to_os_string(),
+            ],
+            "must not be a symlink",
+        ));
+        failing_cases.push((
+            vec![
+                "--add-word".into(),
+                "Alpha".into(),
+                "--dictionary".into(),
+                dangling_link.as_os_str().to_os_string(),
+            ],
+            "must not be a symlink",
+        ));
+    }
+    for (args, expected_err) in failing_cases {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("run failing --add-word case");
+        assert!(
+            !out.status.success(),
+            "expected failure for args={args:?}, got stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected_err),
+            "expected stderr containing `{expected_err}` for args={args:?}, got stderr={stderr}"
+        );
+    }
+    assert!(
+        !missing_dict.exists(),
+        "failing --add-word calls must not create missing dictionary file"
+    );
+    assert_eq!(
+        std::fs::read(&dict_path).expect("re-read dict bytes"),
+        before_bytes,
+        "failing --add-word call must leave existing dictionary.json unmodified"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

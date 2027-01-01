@@ -28,6 +28,9 @@
 //! - `pellin --import-words <PATH> [--dictionary <PATH>] [--staged]`: Imports
 //!   `corrections.txt` rules into `My words` (default `Active`, or `Staged` with
 //!   `--staged`), validates compilation, saves atomically, and prints compact JSON.
+//! - `pellin --add-word <WRITTEN> [--spoken <VARIANT>]... [--id <ID>] [--staged] [--case-sensitive] [--substring] [--disabled] [--dictionary <PATH>]`:
+//!   Adds a single `My words` entry (`Active`/`Manual` by default, or `Staged`/`Suggested`
+//!   with `--staged`), validates compilation, saves atomically, and prints compact JSON.
 //! - `pellin --approve-word <ID> [--dictionary <PATH>]`: Promotes a single `Staged`
 //!   `My words` entry to `Active`, validates compilation, saves atomically, and
 //!   prints compact JSON.

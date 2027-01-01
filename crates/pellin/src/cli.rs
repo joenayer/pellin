@@ -1,7 +1,7 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--delete-take`, `--prune-takes`, `--show-settings`, `--update-settings`, `--list-words`,
-//! `--export-words`, `--import-words`, `--approve-word`, `--reject-word`, `--enable-word`,
-//! `--disable-word`, `--remove-word`).
+//! `--export-words`, `--import-words`, `--add-word`, `--approve-word`, `--reject-word`,
+//! `--enable-word`, `--disable-word`, `--remove-word`).
 
 use std::env;
 use std::fs;
@@ -165,6 +165,19 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --import-words failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--add-word" => {
+            match parse_add_word_cli_args(&args[1..]).and_then(|spec| {
+                let (entry, total) = run_add_word(spec)?;
+                write_stdout(&format!("{}\n", format_add_word_json(&entry, total)))
+            }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --add-word failed: {err}");
                     process::exit(1);
                 }
             }
@@ -695,6 +708,215 @@ fn format_import_words_json(imported: usize, total_entries: usize, status: Entry
     )
 }
 
+struct AddWordArgs {
+    written: String,
+    spoken: Vec<String>,
+    id: Option<String>,
+    dict_path: PathBuf,
+    status: EntryStatus,
+    case_sensitive: bool,
+    whole_word: bool,
+    enabled: bool,
+}
+
+fn assign_unique_flag(slot: &mut bool, flag: &str) -> io::Result<()> {
+    if *slot {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("duplicate `{flag}` flag"),
+        ));
+    }
+    *slot = true;
+    Ok(())
+}
+
+fn push_spoken_variant(spoken: &mut Vec<String>, raw: &str) -> io::Result<()> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "spoken variant must not be empty",
+        ));
+    }
+    if !spoken.iter().any(|existing| existing == trimmed) {
+        spoken.push(trimmed.to_string());
+    }
+    Ok(())
+}
+
+fn parse_explicit_word_id(val: &str) -> io::Result<String> {
+    if val.is_empty() || val != val.trim() || val.starts_with('-') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "word ID must not be empty, start with `-`, or have surrounding whitespace",
+        ));
+    }
+    Ok(val.to_string())
+}
+
+fn parse_add_word_cli_args(args: &[String]) -> io::Result<AddWordArgs> {
+    let mut written: Option<String> = None;
+    let mut spoken: Vec<String> = Vec::new();
+    let mut id: Option<String> = None;
+    let mut dict_path: Option<PathBuf> = None;
+    let mut staged = false;
+    let mut case_sensitive = false;
+    let mut substring = false;
+    let mut disabled = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--dictionary" {
+            let val = next_flag_path(args, i, "--dictionary", "file")?;
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--dictionary=") {
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 1;
+        } else if arg == "--spoken" {
+            let val = next_flag_value(args, i, "--spoken")?;
+            push_spoken_variant(&mut spoken, val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--spoken=") {
+            push_spoken_variant(&mut spoken, val)?;
+            i += 1;
+        } else if arg == "--id" {
+            let val = next_flag_value(args, i, "--id")?;
+            assign_unique_value(&mut id, "--id", parse_explicit_word_id(val)?)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--id=") {
+            assign_unique_value(&mut id, "--id", parse_explicit_word_id(val)?)?;
+            i += 1;
+        } else if arg == "--staged" {
+            assign_unique_flag(&mut staged, "--staged")?;
+            i += 1;
+        } else if arg == "--case-sensitive" {
+            assign_unique_flag(&mut case_sensitive, "--case-sensitive")?;
+            i += 1;
+        } else if arg == "--substring" {
+            assign_unique_flag(&mut substring, "--substring")?;
+            i += 1;
+        } else if arg == "--disabled" {
+            assign_unique_flag(&mut disabled, "--disabled")?;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else if written.is_none() {
+            let trimmed = arg.trim();
+            if trimmed.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "written word must not be empty",
+                ));
+            }
+            written = Some(trimmed.to_string());
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected extra argument `{arg}`"),
+            ));
+        }
+    }
+
+    let written = written.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "missing written word for `--add-word`",
+        )
+    })?;
+    if spoken.is_empty() {
+        spoken.push(written.clone());
+    }
+    let status = if staged {
+        EntryStatus::Staged
+    } else {
+        EntryStatus::Active
+    };
+    Ok(AddWordArgs {
+        written,
+        spoken,
+        id,
+        dict_path: dict_path.unwrap_or_else(default_dictionary_path),
+        status,
+        case_sensitive,
+        whole_word: !substring,
+        enabled: !disabled,
+    })
+}
+
+fn next_unique_entry_id(entries: &[DictionaryEntry], written: &str) -> String {
+    let slug: String = written
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(16)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let prefix = if slug.is_empty() { "entry" } else { &slug };
+    let mut seq = 1u64;
+    loop {
+        let candidate = format!("{prefix}-{seq}");
+        if !entries.iter().any(|entry| entry.id == candidate) {
+            return candidate;
+        }
+        seq = seq.saturating_add(1);
+    }
+}
+
+fn run_add_word(spec: AddWordArgs) -> io::Result<(DictionaryEntry, usize)> {
+    let mut store = match DictionaryStore::load_json(&spec.dict_path) {
+        Ok(store) => store,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DictionaryStore::new(),
+        Err(err) => return Err(err),
+    };
+    let id = match spec.id {
+        Some(explicit_id) => {
+            if store.entries().iter().any(|entry| entry.id == explicit_id) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("dictionary entry with id `{explicit_id}` already exists"),
+                ));
+            }
+            explicit_id
+        }
+        None => next_unique_entry_id(store.entries(), &spec.written),
+    };
+    let source = if spec.status == EntryStatus::Staged {
+        EntrySource::Suggested
+    } else {
+        EntrySource::Manual
+    };
+    let entry = DictionaryEntry {
+        id,
+        spoken: spec.spoken,
+        written: spec.written,
+        case_sensitive: spec.case_sensitive,
+        whole_word: spec.whole_word,
+        enabled: spec.enabled,
+        status: spec.status,
+        source,
+    };
+    store.add_entry(entry.clone());
+    CompiledDictionary::compile(store.entries())
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    store.save_atomic_json(&spec.dict_path)?;
+    Ok((entry, store.entries().len()))
+}
+
+fn format_add_word_json(entry: &DictionaryEntry, total_entries: usize) -> String {
+    format!(
+        "{{\"added_id\":\"{}\",\"written\":\"{}\",\"status\":\"{}\",\"enabled\":{},\"total_entries\":{total_entries}}}",
+        escape_json(&entry.id),
+        escape_json(&entry.written),
+        entry_status_str(entry.status),
+        entry.enabled,
+    )
+}
+
 fn parse_word_id_cli_args(args: &[String], cmd_name: &str) -> io::Result<(String, PathBuf)> {
     let mut word_id: Option<String> = None;
     let mut dict_path: Option<PathBuf> = None;
@@ -877,6 +1099,12 @@ fn parse_bool_flag(flag: &str, val: &str) -> io::Result<bool> {
 }
 
 fn parse_usize_flag(flag: &str, val: &str) -> io::Result<usize> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid value `{val}` for `{flag}`"),
+        ));
+    }
     val.parse::<usize>().map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -888,6 +1116,12 @@ fn parse_usize_flag(flag: &str, val: &str) -> io::Result<usize> {
 fn parse_opt_u64_flag(flag: &str, val: &str) -> io::Result<Option<u64>> {
     if val == "none" {
         return Ok(None);
+    }
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid value `{val}` for `{flag}` (expected non-negative integer or `none`)"),
+        ));
     }
     val.parse::<u64>().map(Some).map_err(|_| {
         io::Error::new(
