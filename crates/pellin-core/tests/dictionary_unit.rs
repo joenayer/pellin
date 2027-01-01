@@ -497,3 +497,48 @@ fn preview_suggestions_from_edit_filters_existing_entries_without_mutating() {
     );
     assert!(after.is_empty(), "expected empty preview, got {after:?}");
 }
+
+#[test]
+fn search_entries_filters_by_query_status_enabled_and_limit() {
+    let mut store = DictionaryStore::new();
+    store.import_corrections_txt("veeqo -> Veeqo\nclaud -> Claude\n", EntryStatus::Active);
+    store.stage_candidate(
+        vec!["eleven labs".to_string()],
+        "ElevenLabs".to_string(),
+        EntrySource::Suggested,
+    );
+    let claude_id = store
+        .entries()
+        .iter()
+        .find(|e| e.written == "Claude")
+        .expect("Claude entry")
+        .id
+        .clone();
+    assert!(store.set_enabled(&claude_id, false));
+
+    // Case-insensitive query across spoken/written/id
+    let by_spoken = store.search_entries("ELEVEN", None, None, None);
+    assert_eq!(by_spoken.len(), 1);
+    assert_eq!(by_spoken[0].written, "ElevenLabs");
+
+    let by_id = store.search_entries(&claude_id.to_uppercase(), None, None, None);
+    assert_eq!(by_id.len(), 1);
+    assert_eq!(by_id[0].written, "Claude");
+
+    // Status + enabled filters
+    let active_enabled = store.search_entries("", Some(EntryStatus::Active), Some(true), None);
+    assert_eq!(active_enabled.len(), 1);
+    assert_eq!(active_enabled[0].written, "Veeqo");
+
+    let active_disabled = store.search_entries("", Some(EntryStatus::Active), Some(false), None);
+    assert_eq!(active_disabled.len(), 1);
+    assert_eq!(active_disabled[0].written, "Claude");
+
+    let staged = store.search_entries("", Some(EntryStatus::Staged), None, None);
+    assert_eq!(staged.len(), 1);
+    assert_eq!(staged[0].written, "ElevenLabs");
+
+    // Limit including Some(0)
+    assert_eq!(store.search_entries("", None, None, Some(2)).len(), 2);
+    assert!(store.search_entries("", None, None, Some(0)).is_empty());
+}

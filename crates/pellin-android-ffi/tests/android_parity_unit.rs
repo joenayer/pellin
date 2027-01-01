@@ -1209,3 +1209,55 @@ fn android_dictionary_bridge_preview_user_edit_json_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_dictionary_bridge_search_entries_json_parity_and_guards() {
+    let dir = temp_dir("android_dict_search");
+    let dict_path = dir.join("dictionary.json");
+    let mut bridge =
+        pellin_android_ffi::dictionary_bridge::AndroidDictionaryBridge::open(&dict_path)
+            .expect("open bridge");
+
+    assert_eq!(
+        bridge.search_entries_json("", None, None, None).unwrap(),
+        "[]"
+    );
+    assert!(!dict_path.exists());
+
+    bridge
+        .import_corrections_txt("veeqo -> Veeqo\n")
+        .expect("import");
+    let staged_id = bridge
+        .stage_candidate("claud", "Claude")
+        .expect("stage_candidate");
+    assert!(!staged_id.is_empty());
+
+    let active_json = bridge
+        .search_entries_json("veeqo", Some("active"), Some(true), None)
+        .expect("search active");
+    assert!(
+        active_json.contains("\"written\":\"Veeqo\""),
+        "got {active_json}"
+    );
+    assert!(!active_json.contains("Claude"), "got {active_json}");
+
+    let staged_json = bridge
+        .search_entries_json("CLAUD", Some("staged"), None, Some(1))
+        .expect("search staged");
+    assert!(
+        staged_json.contains("\"written\":\"Claude\""),
+        "got {staged_json}"
+    );
+
+    assert_eq!(
+        bridge.search_entries_json("", None, None, Some(0)).unwrap(),
+        "[]"
+    );
+
+    let err = bridge
+        .search_entries_json("", Some("bogus"), None, None)
+        .expect_err("invalid status filter must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
