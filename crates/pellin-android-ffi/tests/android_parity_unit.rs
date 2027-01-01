@@ -982,3 +982,31 @@ fn android_snippets_bridge_crud_and_take_bridge_expansion_parity() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_snippets_bridge_import_export_txt_parity() {
+    let dir = temp_dir("android_snippets_io");
+    let path = dir.join("snippets.json");
+    let mut bridge = pellin_android_ffi::snippets_bridge::AndroidSnippetsBridge::open(&path)
+        .expect("open AndroidSnippetsBridge");
+
+    let imported = bridge
+        .import_snippets_txt(
+            "my link -> https://pellin.dev\nsign off -> Cheers,\\nJoel\n",
+            true,
+        )
+        .expect("import_snippets_txt");
+    assert_eq!(imported, 2);
+    assert_eq!(bridge.active_pattern_count(), 2);
+    assert_eq!(bridge.apply_text("open my link"), "open https://pellin.dev");
+
+    let exported = bridge.export_snippets_txt();
+    assert!(exported.contains("my link -> https://pellin.dev\n"));
+    assert!(exported.contains("sign off -> Cheers,\\nJoel\n"));
+
+    let reopened =
+        pellin_android_ffi::snippets_bridge::AndroidSnippetsBridge::open(&path).expect("reopen");
+    assert_eq!(reopened.active_pattern_count(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
