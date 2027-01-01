@@ -1440,3 +1440,84 @@ fn android_dictionary_bridge_batch_approve_and_reject_all_staged_json_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_take_bridge_clear_takes_json_parity_and_guards() {
+    let dir = temp_dir("android_clear_takes");
+    let bridge =
+        pellin_android_ffi::take_bridge::AndroidTakeBridge::open(&dir).expect("open bridge");
+    let pcm = vec![100i16; 320];
+
+    bridge
+        .commit_pcm16_mono_audio("take_pending", 16_000, &pcm)
+        .expect("commit pending");
+    bridge
+        .commit_pcm16_mono_audio("take_orph", 16_000, &pcm)
+        .expect("commit orph");
+    bridge
+        .mark_orphaned("take_orph", "crash".to_string())
+        .expect("orphan");
+    bridge
+        .commit_pcm16_mono_audio("take_fail", 16_000, &pcm)
+        .expect("commit fail");
+    bridge
+        .mark_failed("take_fail", "no audio".to_string())
+        .expect("fail");
+    bridge
+        .commit_pcm16_mono_audio("take_del", 16_000, &pcm)
+        .expect("commit del");
+    bridge
+        .mark_delivered("take_del", "hi".to_string(), "hi".to_string())
+        .expect("deliver");
+
+    // Reject unknown, blank, or active statuses.
+    for bad in ["", "   ", "bogus", "recording", "pending_decode"] {
+        let err = bridge
+            .clear_takes_json(Some(bad), true)
+            .expect_err("must reject invalid status");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    // Clear only failed.
+    let fail_json = bridge
+        .clear_takes_json(Some("failed"), false)
+        .expect("clear failed");
+    assert!(fail_json.contains("\"take_fail\""), "got {fail_json}");
+    assert!(
+        fail_json.contains("\"preserved_orphaned\":1"),
+        "got {fail_json}"
+    );
+    assert!(
+        fail_json.contains("\"preserved_active\":1"),
+        "got {fail_json}"
+    );
+
+    // Clear default (delivered, preserving orphaned + active).
+    let del_json = bridge.clear_takes_json(None, false).expect("clear default");
+    assert!(del_json.contains("\"take_del\""), "got {del_json}");
+    assert!(
+        del_json.contains("\"preserved_orphaned\":1"),
+        "got {del_json}"
+    );
+    assert!(
+        del_json.contains("\"preserved_active\":1"),
+        "got {del_json}"
+    );
+
+    // Clear with include_orphaned = true.
+    let orph_json = bridge
+        .clear_takes_json(None, true)
+        .expect("clear include orphaned");
+    assert!(orph_json.contains("\"take_orph\""), "got {orph_json}");
+    assert!(
+        orph_json.contains("\"preserved_orphaned\":0"),
+        "got {orph_json}"
+    );
+    assert!(
+        orph_json.contains("\"preserved_active\":1"),
+        "got {orph_json}"
+    );
+    assert_eq!(bridge.storage_stats().expect("stats").total_takes, 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

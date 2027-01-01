@@ -127,6 +127,20 @@ impl PastDictationsModel {
         Ok(())
     }
 
+    /// Clears past takes matching `status_filter` (preserving active takes, and preserving
+    /// `Orphaned` takes unless `include_orphaned` is `true` or `status_filter == Some(Orphaned)`)
+    /// and immediately refreshes cached rows and storage stats in lockstep.
+    pub fn clear_takes(
+        &mut self,
+        store: &TakeStore,
+        status_filter: Option<TakeStatus>,
+        include_orphaned: bool,
+    ) -> io::Result<pellin_common::take_lifecycle::PruneReport> {
+        let report = store.clear_takes(status_filter, include_orphaned)?;
+        self.refresh(store)?;
+        Ok(report)
+    }
+
     pub fn rows(&self) -> &[DictationRow] {
         &self.rows
     }
