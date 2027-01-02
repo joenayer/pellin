@@ -82,6 +82,28 @@ pub struct TargetAppPolicyEvaluation {
     pub effective_cleanup: bool,
 }
 
+/// Complete read-only inventory of built-in ADR-004 verbatim rules and user-configured
+/// custom verbatim-locked application identifiers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerbatimAppsInventory {
+    /// Built-in desktop executable / `app_id` tokens unconditionally locked to verbatim.
+    pub builtin_desktop_app_ids: Vec<&'static str>,
+    /// Built-in Android `packageName` tokens unconditionally locked to verbatim.
+    pub builtin_android_packages: Vec<&'static str>,
+    /// Built-in desktop window/tab title word-boundary phrases locked to verbatim.
+    pub builtin_title_phrases: Vec<&'static str>,
+    /// Built-in exact separator-delimited title segments locked to verbatim.
+    pub builtin_title_exact_segments: Vec<&'static str>,
+    /// User-configured custom verbatim-locked app tokens (normalized, deduplicated, bounded).
+    pub custom_verbatim_apps: Vec<String>,
+    /// Total count of built-in ADR-004 matching rules across all four rule categories.
+    pub total_builtin_rules: usize,
+    /// Total count of normalized user-configured custom verbatim-locked app tokens.
+    pub total_custom_apps: usize,
+    /// Maximum number of custom verbatim-locked app tokens permitted (`MAX_VERBATIM_APPS`).
+    pub max_custom_apps: usize,
+}
+
 const ANDROID_AI_PACKAGES: &[&str] = &[
     "com.openai.chatgpt",
     "com.anthropic.claude",
@@ -199,6 +221,32 @@ pub fn normalize_verbatim_apps(apps: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// Returns the complete read-only inventory of built-in ADR-004 verbatim rules
+/// together with normalized, deduplicated, bounded `custom_verbatim_apps`.
+#[must_use]
+pub fn verbatim_apps_inventory(custom_verbatim_apps: &[String]) -> VerbatimAppsInventory {
+    let builtin_desktop_app_ids = DESKTOP_AI_APP_IDS.to_vec();
+    let builtin_android_packages = ANDROID_AI_PACKAGES.to_vec();
+    let builtin_title_phrases = TITLE_AI_WORD_PHRASES.to_vec();
+    let builtin_title_exact_segments = TITLE_AI_EXACT_SEGMENTS.to_vec();
+    let normalized_custom = normalize_verbatim_apps(custom_verbatim_apps);
+    let total_builtin_rules = builtin_desktop_app_ids.len()
+        + builtin_android_packages.len()
+        + builtin_title_phrases.len()
+        + builtin_title_exact_segments.len();
+    let total_custom_apps = normalized_custom.len();
+    VerbatimAppsInventory {
+        builtin_desktop_app_ids,
+        builtin_android_packages,
+        builtin_title_phrases,
+        builtin_title_exact_segments,
+        custom_verbatim_apps: normalized_custom,
+        total_builtin_rules,
+        total_custom_apps,
+        max_custom_apps: MAX_VERBATIM_APPS,
+    }
 }
 
 /// Evaluates ADR-004 + custom verbatim-app policy for `ctx` and returns a structured

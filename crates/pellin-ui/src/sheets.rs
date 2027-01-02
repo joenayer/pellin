@@ -20,7 +20,8 @@ use pellin_core::snippets::{
 };
 use pellin_core::target_app::{
     evaluate_target_app_policy, is_verbatim_locked_app, normalize_app_id_token,
-    normalize_verbatim_apps, TargetAppContext, TargetAppPolicyEvaluation, MAX_VERBATIM_APPS,
+    normalize_verbatim_apps, verbatim_apps_inventory, TargetAppContext, TargetAppPolicyEvaluation,
+    VerbatimAppsInventory, MAX_VERBATIM_APPS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -913,6 +914,13 @@ impl SettingsModel {
     #[must_use]
     pub fn evaluate_target_app(&self, target: &TargetAppContext) -> TargetAppPolicyEvaluation {
         evaluate_target_app_policy(target, &self.verbatim_apps, self.cleanup_opt_in)
+    }
+
+    /// Returns the complete read-only inventory of built-in ADR-004 verbatim rules
+    /// and this model's user-configured custom verbatim-locked apps.
+    #[must_use]
+    pub fn verbatim_apps_inventory(&self) -> VerbatimAppsInventory {
+        verbatim_apps_inventory(&self.verbatim_apps)
     }
 
     /// Returns whether optional cleanup should run for `target` (ADR-004 + custom verbatim apps).

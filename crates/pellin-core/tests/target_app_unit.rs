@@ -234,3 +234,39 @@ fn evaluate_target_app_policy_reports_builtin_ai_custom_verbatim_and_standard_ap
     assert!(!mail_off.verbatim_locked);
     assert!(!mail_off.effective_cleanup);
 }
+
+#[test]
+fn verbatim_apps_inventory_lists_builtin_rules_and_normalizes_custom_apps() {
+    let raw = vec![
+        "C:\\Program Files\\Obsidian\\Obsidian.exe".to_string(),
+        "obsidian".to_string(),
+        "  ".to_string(),
+        "com.termux".to_string(),
+        "bad\x07app".to_string(),
+    ];
+    let inv = pellin_core::target_app::verbatim_apps_inventory(&raw);
+    assert_eq!(inv.builtin_desktop_app_ids.len(), 21);
+    assert_eq!(inv.builtin_android_packages.len(), 10);
+    assert_eq!(inv.builtin_title_phrases.len(), 13);
+    assert_eq!(inv.builtin_title_exact_segments.len(), 4);
+    assert!(inv.builtin_desktop_app_ids.contains(&"claude"));
+    assert!(inv.builtin_android_packages.contains(&"com.openai.chatgpt"));
+    assert!(inv.builtin_title_phrases.contains(&"google gemini"));
+    assert!(inv.builtin_title_exact_segments.contains(&"gemini"));
+    assert_eq!(inv.custom_verbatim_apps, vec!["obsidian", "com.termux"]);
+    assert_eq!(inv.total_builtin_rules, 48);
+    assert_eq!(inv.total_custom_apps, 2);
+    assert_eq!(
+        inv.max_custom_apps,
+        pellin_core::target_app::MAX_VERBATIM_APPS
+    );
+
+    // >256 custom entries are bounded to MAX_VERBATIM_APPS (256)
+    let over_cap: Vec<String> = (0..300).map(|i| format!("app-{i}.exe")).collect();
+    let bounded = pellin_core::target_app::verbatim_apps_inventory(&over_cap);
+    assert_eq!(bounded.custom_verbatim_apps.len(), 256);
+    assert_eq!(bounded.total_custom_apps, 256);
+    assert_eq!(bounded.max_custom_apps, 256);
+    assert_eq!(bounded.custom_verbatim_apps[0], "app-0");
+    assert_eq!(bounded.custom_verbatim_apps[255], "app-255");
+}

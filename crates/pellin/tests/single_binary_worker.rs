@@ -6387,3 +6387,115 @@ fn cli_trace_postprocess_reports_stages_is_readonly_and_enforces_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_list_verbatim_apps_reports_builtin_and_custom_inventory_and_guards_paths() {
+    let dir = unique_temp_dir("cli_list_verbatim_apps");
+    let settings_path = dir.join("settings.json");
+
+    // 1. Missing settings file: read-only defaults without creating the file
+    let out_empty = std::process::Command::new(pellin_bin())
+        .args(["--list-verbatim-apps", "--settings"])
+        .arg(&settings_path)
+        .output()
+        .expect("run --list-verbatim-apps on missing file");
+    assert!(
+        out_empty.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_empty.stderr)
+    );
+    assert!(
+        !settings_path.exists(),
+        "--list-verbatim-apps must not create missing settings file"
+    );
+    let empty_json = String::from_utf8_lossy(&out_empty.stdout)
+        .trim()
+        .to_string();
+    assert!(empty_json.contains("\"custom_verbatim_apps\":[]"));
+    assert!(empty_json.contains("\"total_builtin_rules\":48"));
+    assert!(empty_json.contains("\"total_custom_apps\":0"));
+    assert!(empty_json.contains("\"max_custom_apps\":256"));
+
+    // 2. Seed custom verbatim apps via --update-settings and verify exact 8-key order
+    let seed = std::process::Command::new(pellin_bin())
+        .args(["--update-settings", "--settings"])
+        .arg(&settings_path)
+        .args([
+            "--add-verbatim-app",
+            "Obsidian.exe",
+            "--add-verbatim-app",
+            "com.termux",
+        ])
+        .output()
+        .expect("seed verbatim apps");
+    assert!(
+        seed.status.success(),
+        "seed stderr={}",
+        String::from_utf8_lossy(&seed.stderr)
+    );
+
+    let out_seeded = std::process::Command::new(pellin_bin())
+        .args(["--list-verbatim-apps", "--settings"])
+        .arg(&settings_path)
+        .output()
+        .expect("run --list-verbatim-apps on seeded file");
+    assert!(
+        out_seeded.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out_seeded.stderr)
+    );
+    let seeded_json = String::from_utf8_lossy(&out_seeded.stdout)
+        .trim()
+        .to_string();
+    let expected_keys = [
+        "\"builtin_desktop_app_ids\":[",
+        "\"builtin_android_packages\":[",
+        "\"builtin_title_phrases\":[",
+        "\"builtin_title_exact_segments\":[",
+        "\"custom_verbatim_apps\":[\"obsidian\",\"com.termux\"]",
+        "\"total_builtin_rules\":48",
+        "\"total_custom_apps\":2",
+        "\"max_custom_apps\":256}",
+    ];
+    let mut last_pos = 0usize;
+    for key in expected_keys {
+        let pos = seeded_json
+            .find(key)
+            .unwrap_or_else(|| panic!("missing key {key} in {seeded_json}"));
+        assert!(pos >= last_pos, "key {key} out of order in {seeded_json}");
+        last_pos = pos + key.len();
+    }
+
+    // 3. Guards: unknown flag, directory path, and Unix symlink rejection
+    let dir_str = dir.to_string_lossy().to_string();
+    for bad_args in [
+        vec!["--list-verbatim-apps", "--bogus"],
+        vec!["--list-verbatim-apps", "--settings", &dir_str],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --list-verbatim-apps");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let link_path = dir.join("settings-link.json");
+        std::os::unix::fs::symlink(&settings_path, &link_path).expect("create symlink");
+        let link_out = std::process::Command::new(pellin_bin())
+            .args(["--list-verbatim-apps", "--settings"])
+            .arg(&link_path)
+            .output()
+            .expect("run symlink --list-verbatim-apps");
+        assert!(
+            !link_out.status.success(),
+            "--list-verbatim-apps must reject symlink paths"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
