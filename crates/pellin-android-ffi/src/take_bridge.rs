@@ -16,7 +16,8 @@ pub use pellin_common::take_lifecycle::{
 use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
 use pellin_core::decode::SAMPLE_RATE;
 use pellin_core::postprocess::{
-    postprocess_transcript, postprocess_transcript_with_snippets, PostprocessOptions,
+    postprocess_transcript, postprocess_transcript_with_snippets, trace_postprocess_with_snippets,
+    PostprocessOptions, PostprocessTrace,
 };
 use pellin_core::target_app::TargetAppContext;
 use pellin_core::wav::encode_pcm16_mono_wav;
@@ -252,6 +253,89 @@ impl AndroidTakeBridge {
             target_is_ai_app,
         };
         self.complete_take_with_options(take_id, raw_text, dictionary, Some(snippets), opts)
+    }
+
+    /// Pure read-only stage-by-stage trace of Pellin's post-decode pipeline for Android
+    /// Settings / Playground diagnostics without touching disk or takes.
+    #[must_use]
+    pub fn trace_postprocess(
+        &self,
+        raw: &str,
+        target_package: &str,
+        settings: &AndroidSettingsBridge,
+        dictionary: &AndroidDictionaryBridge,
+        snippets: &AndroidSnippetsBridge,
+    ) -> PostprocessTrace {
+        let target = TargetAppContext::android_package(target_package);
+        trace_postprocess_with_snippets(
+            raw,
+            dictionary.live_dictionary(),
+            snippets.live_snippets(),
+            settings.settings().cleanup_opt_in,
+            &target,
+            &settings.settings().verbatim_apps,
+        )
+    }
+
+    /// Serializes [`Self::trace_postprocess`] as JSON matching CLI `--trace-postprocess`.
+    pub fn trace_postprocess_json(
+        &self,
+        raw: &str,
+        target_package: &str,
+        settings: &AndroidSettingsBridge,
+        dictionary: &AndroidDictionaryBridge,
+        snippets: &AndroidSnippetsBridge,
+    ) -> io::Result<String> {
+        #[derive(Serialize)]
+        struct PolicyJson<'a> {
+            app_class: &'static str,
+            normalized_app_id: Option<&'a str>,
+            is_builtin_ai_app: bool,
+            matched_custom_verbatim_app: Option<&'a str>,
+            verbatim_locked: bool,
+            cleanup_opt_in: bool,
+            effective_cleanup: bool,
+        }
+
+        #[derive(Serialize)]
+        struct TraceJson<'a> {
+            raw: &'a str,
+            after_cleanup: &'a str,
+            after_dictionary: &'a str,
+            text: &'a str,
+            cleanup_applied: bool,
+            cleanup_changed: bool,
+            dictionary_changed: bool,
+            snippets_expanded: usize,
+            active_rules: usize,
+            active_snippets: usize,
+            policy: PolicyJson<'a>,
+        }
+
+        let trace = self.trace_postprocess(raw, target_package, settings, dictionary, snippets);
+        let dto = TraceJson {
+            raw: &trace.raw,
+            after_cleanup: &trace.after_cleanup,
+            after_dictionary: &trace.after_dictionary,
+            text: &trace.text,
+            cleanup_applied: trace.cleanup_applied,
+            cleanup_changed: trace.cleanup_changed,
+            dictionary_changed: trace.dictionary_changed,
+            snippets_expanded: trace.snippets_expanded,
+            active_rules: trace.active_rules,
+            active_snippets: trace.active_snippets,
+            policy: PolicyJson {
+                app_class: trace.policy.app_class.as_str(),
+                normalized_app_id: trace.policy.normalized_app_id.as_deref(),
+                is_builtin_ai_app: trace.policy.is_builtin_ai_app,
+                matched_custom_verbatim_app: trace.policy.matched_custom_verbatim_app.as_deref(),
+                verbatim_locked: trace.policy.verbatim_locked,
+                cleanup_opt_in: trace.policy.cleanup_opt_in,
+                effective_cleanup: trace.policy.effective_cleanup,
+            },
+        };
+        serde_json::to_string(&dto)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
 
     fn complete_take_with_options(

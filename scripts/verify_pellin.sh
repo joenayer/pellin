@@ -171,8 +171,12 @@ for path, tok in [
     ('crates/pellin-ui/src/sheets.rs', 'pub fn stats(&self) -> SnippetStats'),
     ('crates/pellin-android-ffi/src/snippets_bridge.rs', 'stats_json'),
     ('crates/pellin/src/cli_snippets.rs', '--snippet-stats'),
+    ('crates/pellin-core/src/postprocess.rs', 'PostprocessTrace'),
+    ('crates/pellin-ui/src/pipeline.rs', 'pub fn trace_postprocess('),
+    ('crates/pellin-android-ffi/src/take_bridge.rs', 'trace_postprocess_json'),
+    ('crates/pellin/src/cli.rs', '--trace-postprocess'),
 ]:
-    assert tok in open(path, encoding='utf-8').read(), f'Missing Slice 32-52 parity token {tok} in {path}'
+    assert tok in open(path, encoding='utf-8').read(), f'Missing Slice 32-53 parity token {tok} in {path}'
 PY
 
 echo "ALL PELLIN GATES PASSED."

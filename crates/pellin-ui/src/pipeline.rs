@@ -15,7 +15,10 @@ use pellin_common::take_lifecycle::{
     TakeStore,
 };
 use pellin_core::dictionary::LiveDictionary;
-use pellin_core::postprocess::{postprocess_transcript_with_snippets, PostprocessOptions};
+use pellin_core::postprocess::{
+    postprocess_transcript_with_snippets, trace_postprocess_with_snippets, PostprocessOptions,
+    PostprocessTrace,
+};
 use pellin_core::snippets::LiveSnippets;
 use pellin_core::target_app::TargetAppContext;
 use pellin_core::wav;
@@ -377,6 +380,21 @@ impl DictationPipeline {
             })?;
 
         self.deliver_text(take_id, raw_text, delivered_text, false, paster, adapter)
+    }
+
+    /// Pure read-only stage-by-stage trace of Pellin's post-decode pipeline
+    /// against the active `LiveDictionary`, `LiveSnippets`, and `SettingsModel`
+    /// without writing to disk or mutating capsule/take state.
+    #[must_use]
+    pub fn trace_postprocess(&self, raw: &str, target: &TargetAppContext) -> PostprocessTrace {
+        trace_postprocess_with_snippets(
+            raw,
+            &self.live_dictionary,
+            &self.live_snippets,
+            self.app.settings().cleanup_opt_in,
+            target,
+            &self.app.settings().verbatim_apps,
+        )
     }
 
     fn decode_and_paste(
