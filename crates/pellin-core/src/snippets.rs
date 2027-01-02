@@ -238,6 +238,22 @@ impl SnippetStore {
         self.entries.len() < before
     }
 
+    /// Clears stored snippets matching `enabled_filter` (`None` clears all, `Some(true)` clears
+    /// only enabled, `Some(false)` clears only disabled), returning removed IDs in original entry order.
+    pub fn clear_snippets(&mut self, enabled_filter: Option<bool>) -> Vec<String> {
+        let mut removed = Vec::new();
+        self.entries.retain(|entry| {
+            let should_remove = enabled_filter.is_none_or(|want| entry.enabled == want);
+            if should_remove {
+                removed.push(entry.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        removed
+    }
+
     /// Imports voice snippets from portable line-oriented `snippets.txt` text (`trigger -> expansion`).
     ///
     /// Ignores blank lines, `#` full-line comments, malformed lines without `->`, invalid entries,

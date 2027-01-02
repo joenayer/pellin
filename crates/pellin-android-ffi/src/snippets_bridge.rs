@@ -139,6 +139,32 @@ impl AndroidSnippetsBridge {
         self.commit_change(next)
     }
 
+    /// Clears snippets matching `enabled_filter` in a single transactional commit,
+    /// skipping disk writes when no snippet matched, and returns a JSON summary.
+    pub fn clear_snippets_json(&mut self, enabled_filter: Option<bool>) -> io::Result<String> {
+        #[derive(serde::Serialize)]
+        struct ClearSnippetsPayload<'a> {
+            removed_ids: &'a [String],
+            removed_count: usize,
+            remaining_count: usize,
+            active_patterns: usize,
+        }
+
+        let mut next = self.store.clone();
+        let removed_ids = next.clear_snippets(enabled_filter);
+        if !removed_ids.is_empty() {
+            self.commit_change(next)?;
+        }
+        let payload = ClearSnippetsPayload {
+            removed_ids: &removed_ids,
+            removed_count: removed_ids.len(),
+            remaining_count: self.store.entries().len(),
+            active_patterns: self.live.pattern_count(),
+        };
+        serde_json::to_string(&payload)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
     /// Imports snippets from portable `snippets.txt` text, persisting atomically and
     /// hot-reloading in a single transaction if any new entries were added.
     pub fn import_snippets_txt(&mut self, text: &str, enabled: bool) -> io::Result<usize> {

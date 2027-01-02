@@ -1616,3 +1616,93 @@ fn android_snippets_bridge_set_all_enabled_json_parity_and_noop_guard() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_snippets_bridge_clear_snippets_json_parity_and_noop_guard() {
+    let dir = temp_dir("android_snippets_clear");
+    let snip_path = dir.join("snippets.json");
+    let mut bridge = pellin_android_ffi::snippets_bridge::AndroidSnippetsBridge::open(&snip_path)
+        .expect("open snippets bridge");
+
+    // Empty store no-op returns zero counts and does not create snippets.json
+    let empty_json = bridge.clear_snippets_json(None).expect("empty clear");
+    assert!(
+        empty_json.contains("\"removed_ids\":[]"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"removed_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"remaining_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"active_patterns\":0"),
+        "got {empty_json}"
+    );
+    assert!(!snip_path.exists());
+
+    let id1 = bridge
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add 1");
+    let id2 = bridge.add_snippet("sign off", "Best, Joel").expect("add 2");
+    let id3 = bridge
+        .add_snippet("support email", "help@example.com")
+        .expect("add 3");
+    bridge.set_enabled(&id2, false).expect("disable 2");
+    assert_eq!(bridge.active_pattern_count(), 2);
+
+    // Clear disabled only -> removes id2, leaves id1 & id3 active
+    let clear_dis = bridge
+        .clear_snippets_json(Some(false))
+        .expect("clear disabled");
+    assert!(
+        clear_dis.contains(&format!("\"removed_ids\":[\"{id2}\"]")),
+        "got {clear_dis}"
+    );
+    assert!(clear_dis.contains("\"removed_count\":1"), "got {clear_dis}");
+    assert!(
+        clear_dis.contains("\"remaining_count\":2"),
+        "got {clear_dis}"
+    );
+    assert!(
+        clear_dis.contains("\"active_patterns\":2"),
+        "got {clear_dis}"
+    );
+    assert_eq!(
+        bridge.apply_text("my calendly / support email"),
+        "https://cal.com/joel / help@example.com"
+    );
+
+    // Repeated clear disabled is a no-op
+    let noop = bridge
+        .clear_snippets_json(Some(false))
+        .expect("noop clear disabled");
+    assert!(noop.contains("\"removed_ids\":[]"), "got {noop}");
+    assert!(noop.contains("\"removed_count\":0"), "got {noop}");
+    assert!(noop.contains("\"remaining_count\":2"), "got {noop}");
+    assert!(noop.contains("\"active_patterns\":2"), "got {noop}");
+
+    // Clear all -> removes id1 & id3 in order, active_patterns drops to 0
+    let clear_all = bridge.clear_snippets_json(None).expect("clear all");
+    assert!(
+        clear_all.contains(&format!("\"removed_ids\":[\"{id1}\",\"{id3}\"]")),
+        "got {clear_all}"
+    );
+    assert!(clear_all.contains("\"removed_count\":2"), "got {clear_all}");
+    assert!(
+        clear_all.contains("\"remaining_count\":0"),
+        "got {clear_all}"
+    );
+    assert!(
+        clear_all.contains("\"active_patterns\":0"),
+        "got {clear_all}"
+    );
+    assert_eq!(bridge.snippet_count(), 0);
+    assert_eq!(bridge.active_pattern_count(), 0);
+    assert_eq!(bridge.apply_text("my calendly"), "my calendly");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

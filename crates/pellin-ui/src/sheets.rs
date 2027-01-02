@@ -652,6 +652,17 @@ impl SnippetsModel {
         self.commit_change(next)
     }
 
+    /// Clears snippets matching `enabled_filter` in a single transactional commit,
+    /// skipping disk writes and matcher recompilation when no snippet matched.
+    pub fn clear_snippets(&mut self, enabled_filter: Option<bool>) -> io::Result<Vec<String>> {
+        let mut next = self.store.clone();
+        let removed_ids = next.clear_snippets(enabled_filter);
+        if !removed_ids.is_empty() {
+            self.commit_change(next)?;
+        }
+        Ok(removed_ids)
+    }
+
     /// Imports snippets from portable `snippets.txt` text, persisting atomically and
     /// hot-reloading `LiveSnippets` in a single transaction if any new entries were added.
     pub fn import_snippets_txt(&mut self, text: &str, enabled: bool) -> io::Result<usize> {
