@@ -465,3 +465,44 @@ fn clear_snippets_filters_by_enabled_preserves_order_and_is_idempotent() {
     assert!(store.entries().is_empty());
     assert!(store.clear_snippets(None).is_empty());
 }
+
+#[test]
+fn snippet_store_stats_counts_enabled_multiline_bytes_and_compiled_patterns() {
+    let mut store = SnippetStore::new();
+    let empty = store.stats();
+    assert_eq!(empty.total_snippets, 0);
+    assert_eq!(empty.enabled_snippets, 0);
+    assert_eq!(empty.disabled_snippets, 0);
+    assert_eq!(empty.active_patterns, 0);
+    assert_eq!(empty.multiline_snippets, 0);
+    assert_eq!(empty.total_expansion_bytes, 0);
+    assert_eq!(
+        empty.active_patterns,
+        store.compile().expect("compile empty").pattern_count()
+    );
+
+    let e1 = store
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add e1");
+    let e2 = store
+        .add_snippet("sign off", "Best,\nJoel")
+        .expect("add e2");
+    let e3 = store
+        .add_snippet("office addr", "123 Main St\nSuite 400")
+        .expect("add e3");
+    assert!(store.set_enabled(&e3.id, false));
+    let _ = (&e1, &e2);
+
+    // Total bytes: "https://cal.com/joel" (20) + "Best,\nJoel" (10) + "123 Main St\nSuite 400" (21) = 51
+    let stats = store.stats();
+    assert_eq!(stats.total_snippets, 3);
+    assert_eq!(stats.enabled_snippets, 2);
+    assert_eq!(stats.disabled_snippets, 1);
+    assert_eq!(stats.active_patterns, 2);
+    assert_eq!(stats.multiline_snippets, 2);
+    assert_eq!(stats.total_expansion_bytes, 51);
+    assert_eq!(
+        stats.active_patterns,
+        store.compile().expect("compile populated").pattern_count()
+    );
+}

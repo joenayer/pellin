@@ -15,7 +15,9 @@ use pellin_core::dictionary::{
     CompiledDictionary, DictionaryEntry, DictionaryStats, DictionaryStore, EntrySource,
     EntryStatus, LiveDictionary,
 };
-use pellin_core::snippets::{CompiledSnippets, LiveSnippets, SnippetEntry, SnippetStore};
+use pellin_core::snippets::{
+    CompiledSnippets, LiveSnippets, SnippetEntry, SnippetStats, SnippetStore,
+};
 use pellin_core::target_app::{
     evaluate_target_app_policy, is_verbatim_locked_app, normalize_app_id_token,
     normalize_verbatim_apps, TargetAppContext, TargetAppPolicyEvaluation, MAX_VERBATIM_APPS,
@@ -591,6 +593,12 @@ impl SnippetsModel {
     /// Returns all stored snippet entries (enabled and disabled).
     pub fn entries(&self) -> &[SnippetEntry] {
         self.store.entries()
+    }
+
+    /// Pure read-only snippet counts, expansion metrics, and live pattern summary.
+    #[must_use]
+    pub fn stats(&self) -> SnippetStats {
+        self.store.stats()
     }
 
     /// Pure read-only offline search and filter across stored snippets.

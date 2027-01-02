@@ -1,6 +1,6 @@
 //! Offline voice snippets CLI subcommands for Pellin (Phase 3 / v0.4.0 Slice 33).
 //!
-//! Provides `--list-snippets`, `--search-snippets`, `--add-snippet`, `--update-snippet`,
+//! Provides `--snippet-stats`, `--list-snippets`, `--search-snippets`, `--add-snippet`, `--update-snippet`,
 //! `--enable-snippet`, `--disable-snippet`, `--enable-all-snippets`, `--disable-all-snippets`,
 //! `--remove-snippet`, `--clear-snippets`, `--import-snippets`, and `--export-snippets` backed by
 //! `pellin-ui::sheets::SnippetsModel` (transactional compile -> atomic save -> swap) and
@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
 
-use pellin_core::snippets::{LiveSnippets, SnippetEntry, SnippetStore, MAX_SNIPPETS_BYTES};
+use pellin_core::snippets::{
+    LiveSnippets, SnippetEntry, SnippetStats, SnippetStore, MAX_SNIPPETS_BYTES,
+};
 use pellin_ui::sheets::SnippetsModel;
 
 use crate::cli::{
@@ -22,6 +24,18 @@ use crate::cli::{
 
 pub(crate) fn default_snippets_path() -> PathBuf {
     default_path_from_env_or_exe("PELLIN_SNIPPETS_PATH", "snippets.json")
+}
+
+fn run_snippet_stats(snippets_path: Option<&Path>) -> io::Result<SnippetStats> {
+    let path = snippets_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_snippets_path);
+    let store = match SnippetStore::load_json(&path) {
+        Ok(store) => store,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => SnippetStore::new(),
+        Err(err) => return Err(err),
+    };
+    Ok(store.stats())
 }
 
 pub(crate) fn run_list_snippets(snippets_path: Option<&Path>) -> io::Result<SnippetStore> {
@@ -37,6 +51,19 @@ pub(crate) fn run_list_snippets(snippets_path: Option<&Path>) -> io::Result<Snip
 
 pub(crate) fn try_handle_snippet_command(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
+        Some("--snippet-stats") => {
+            match parse_single_path_flag(&args[1..], "--snippets")
+                .and_then(|path| run_snippet_stats(path.as_deref()))
+                .and_then(|stats| write_stdout(&format!("{}\n", format_snippet_stats_json(&stats))))
+            {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --snippet-stats failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
         Some("--list-snippets") => {
             match parse_single_path_flag(&args[1..], "--snippets")
                 .and_then(|path| run_list_snippets(path.as_deref()))
@@ -561,6 +588,20 @@ fn format_snippet_entry_json(entry: &SnippetEntry) -> String {
 fn format_snippet_entries_json(entries: &[SnippetEntry]) -> String {
     let items: Vec<String> = entries.iter().map(format_snippet_entry_json).collect();
     format!("[{}]", items.join(","))
+}
+
+fn format_snippet_stats_json(stats: &SnippetStats) -> String {
+    let SnippetStats {
+        total_snippets,
+        enabled_snippets,
+        disabled_snippets,
+        active_patterns,
+        multiline_snippets,
+        total_expansion_bytes,
+    } = *stats;
+    format!(
+        "{{\"total_snippets\":{total_snippets},\"enabled_snippets\":{enabled_snippets},\"disabled_snippets\":{disabled_snippets},\"active_patterns\":{active_patterns},\"multiline_snippets\":{multiline_snippets},\"total_expansion_bytes\":{total_expansion_bytes}}}"
+    )
 }
 
 fn format_snippets_json(store: &SnippetStore) -> String {

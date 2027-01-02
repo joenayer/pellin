@@ -6084,3 +6084,135 @@ fn cli_word_stats_reports_counts_is_readonly_and_enforces_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_snippet_stats_reports_counts_is_readonly_and_enforces_guards() {
+    let dir = unique_temp_dir("cli_snippet_stats");
+    let snip_path = dir.join("snippets.json");
+    let snip_str = snip_path.to_string_lossy().to_string();
+
+    // 1. Missing snippets.json returns exact all-zero 6-key JSON without creating the file
+    let empty_out = std::process::Command::new(pellin_bin())
+        .args(["--snippet-stats", "--snippets", &snip_str])
+        .output()
+        .expect("run empty --snippet-stats");
+    assert!(
+        empty_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&empty_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&empty_out.stdout).trim(),
+        "{\"total_snippets\":0,\"enabled_snippets\":0,\"disabled_snippets\":0,\"active_patterns\":0,\"multiline_snippets\":0,\"total_expansion_bytes\":0}"
+    );
+    assert!(
+        !snip_path.exists(),
+        "--snippet-stats must stay read-only when snippets.json is missing"
+    );
+
+    // 2. Seed enabled single-line, disabled multiline, and enabled multiline snippets via CLI
+    let add1 = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-snippet",
+            "my calendly",
+            "https://cal.com/joel",
+            "--snippets",
+            &snip_str,
+        ])
+        .output()
+        .expect("add snippet 1");
+    assert!(
+        add1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add1.stderr)
+    );
+
+    let add2 = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-snippet",
+            "sign off",
+            "Best,\nJoel",
+            "--disabled",
+            "--snippets",
+            &snip_str,
+        ])
+        .output()
+        .expect("add snippet 2");
+    assert!(
+        add2.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add2.stderr)
+    );
+
+    let add3 = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-snippet",
+            "office addr",
+            "123 Main St\nSuite 400",
+            "--snippets",
+            &snip_str,
+        ])
+        .output()
+        .expect("add snippet 3");
+    assert!(
+        add3.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add3.stderr)
+    );
+
+    // 3. --snippet-stats --snippets=<path> reports exact 6-key JSON
+    let stats_out = std::process::Command::new(pellin_bin())
+        .args(["--snippet-stats", &format!("--snippets={snip_str}")])
+        .output()
+        .expect("run --snippet-stats");
+    assert!(
+        stats_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&stats_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&stats_out.stdout).trim(),
+        "{\"total_snippets\":3,\"enabled_snippets\":2,\"disabled_snippets\":1,\"active_patterns\":2,\"multiline_snippets\":2,\"total_expansion_bytes\":51}"
+    );
+
+    // 4. Guards: duplicate --snippets, unknown flag, positional arg, directory path
+    let dir_str = dir.to_string_lossy().to_string();
+    for bad_args in [
+        vec![
+            "--snippet-stats",
+            "--snippets",
+            &snip_str,
+            "--snippets",
+            &snip_str,
+        ],
+        vec!["--snippet-stats", "--bogus"],
+        vec!["--snippet-stats", "extra"],
+        vec!["--snippet-stats", "--snippets", &dir_str],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --snippet-stats");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let link_path = dir.join("snippets-link.json");
+        std::os::unix::fs::symlink(&snip_path, &link_path).expect("create symlink");
+        let link_out = std::process::Command::new(pellin_bin())
+            .args(["--snippet-stats", "--snippets"])
+            .arg(&link_path)
+            .output()
+            .expect("run symlink --snippet-stats");
+        assert!(
+            !link_out.status.success(),
+            "--snippet-stats must reject symlink paths"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
