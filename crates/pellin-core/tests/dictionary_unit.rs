@@ -823,3 +823,64 @@ fn clear_entries_filters_by_status_and_enabled_preserves_order_and_is_idempotent
     assert!(store.entries().is_empty());
     assert!(store.clear_entries(None, None).is_empty());
 }
+
+#[test]
+fn dictionary_store_stats_counts_statuses_sources_and_deduplicated_active_rules() {
+    let mut store = DictionaryStore::new();
+    let empty = store.stats();
+    assert_eq!(empty.total_entries, 0);
+    assert_eq!(empty.active_entries, 0);
+    assert_eq!(empty.active_enabled_entries, 0);
+    assert_eq!(empty.active_disabled_entries, 0);
+    assert_eq!(empty.staged_entries, 0);
+    assert_eq!(empty.manual_entries, 0);
+    assert_eq!(empty.imported_entries, 0);
+    assert_eq!(empty.suggested_entries, 0);
+    assert_eq!(empty.active_rules, 0);
+
+    // 1. Active enabled manual entry with 2 distinct spoken forms
+    let a1 = store.stage_candidate(
+        vec!["kuber netties".to_string(), "k8s".to_string()],
+        "Kubernetes".to_string(),
+        EntrySource::Manual,
+    );
+    assert!(store.approve(&a1));
+
+    // 2. Active enabled imported entry with 1 shadowed duplicate spoken form + 1 unique spoken form
+    let a2 = store.stage_candidate(
+        vec!["K8S".to_string(), "post gres".to_string()],
+        "PostgreSQL".to_string(),
+        EntrySource::Imported,
+    );
+    assert!(store.approve(&a2));
+
+    // 3. Active disabled manual entry -> does NOT contribute to active_rules
+    let a3 = store.stage_candidate(
+        vec!["graph ql".to_string()],
+        "GraphQL".to_string(),
+        EntrySource::Manual,
+    );
+    assert!(store.approve(&a3));
+    assert!(store.set_enabled(&a3, false));
+
+    // 4. Staged suggested entry -> does NOT contribute to active_rules (ADR-003)
+    let _s1 = store.stage_candidate(
+        vec!["kube ctl".to_string()],
+        "kubectl".to_string(),
+        EntrySource::Suggested,
+    );
+
+    let stats = store.stats();
+    let compiled = CompiledDictionary::compile(store.entries()).expect("compile");
+    assert_eq!(stats.total_entries, 4);
+    assert_eq!(stats.active_entries, 3);
+    assert_eq!(stats.active_enabled_entries, 2);
+    assert_eq!(stats.active_disabled_entries, 1);
+    assert_eq!(stats.staged_entries, 1);
+    assert_eq!(stats.manual_entries, 2);
+    assert_eq!(stats.imported_entries, 1);
+    assert_eq!(stats.suggested_entries, 1);
+    // "kuber netties", "k8s", "post gres" = 3 unique active rules ("K8S" shadowed)
+    assert_eq!(stats.active_rules, 3);
+    assert_eq!(stats.active_rules, compiled.rule_count());
+}

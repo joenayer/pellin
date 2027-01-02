@@ -1,6 +1,6 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--clear-takes`, `--show-settings`,
-//! `--update-settings`, `--reset-settings`, `--clear-verbatim-apps`, `--check-target-app`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
+//! `--update-settings`, `--reset-settings`, `--clear-verbatim-apps`, `--check-target-app`, `--word-stats`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
 //! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--enable-all-words`, `--disable-all-words`, `--remove-word`, `--clear-words`,
 //! `--postprocess`).
 
@@ -16,8 +16,8 @@ use pellin_common::take_lifecycle::{
 };
 use pellin_core::decode::list_engine_availability;
 use pellin_core::dictionary::{
-    CompiledDictionary, DictionaryEntry, DictionaryStore, EditSuggestion, EntrySource, EntryStatus,
-    LiveDictionary, MAX_DICTIONARY_BYTES,
+    CompiledDictionary, DictionaryEntry, DictionaryStats, DictionaryStore, EditSuggestion,
+    EntrySource, EntryStatus, LiveDictionary, MAX_DICTIONARY_BYTES,
 };
 use pellin_core::postprocess::{postprocess_transcript_with_snippets, PostprocessOptions};
 use pellin_core::snippets::LiveSnippets;
@@ -218,6 +218,19 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --check-target-app failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--word-stats" => {
+            match parse_single_path_flag(&args[1..], "--dictionary")
+                .and_then(|dict_path| run_word_stats(dict_path.as_deref()))
+                .and_then(|stats| write_stdout(&format!("{}\n", format_word_stats_json(&stats))))
+            {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --word-stats failed: {err}");
                     process::exit(1);
                 }
             }
@@ -3008,6 +3021,18 @@ fn format_postprocess_json(report: &PostprocessCliReport) -> String {
     }
 }
 
+fn run_word_stats(dict_path: Option<&Path>) -> io::Result<DictionaryStats> {
+    let path = dict_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_dictionary_path);
+    let store = match DictionaryStore::load_json(&path) {
+        Ok(store) => store,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DictionaryStore::new(),
+        Err(err) => return Err(err),
+    };
+    Ok(store.stats())
+}
+
 fn run_list_words(dict_path: Option<&Path>) -> io::Result<DictionaryStore> {
     match dict_path {
         Some(path) => DictionaryStore::load_json(path),
@@ -3144,6 +3169,23 @@ fn format_takes_list_json(records: &[TakeRecord]) -> String {
     }
     out.push(']');
     out
+}
+
+fn format_word_stats_json(stats: &DictionaryStats) -> String {
+    let DictionaryStats {
+        total_entries,
+        active_entries,
+        active_enabled_entries,
+        active_disabled_entries,
+        staged_entries,
+        manual_entries,
+        imported_entries,
+        suggested_entries,
+        active_rules,
+    } = *stats;
+    format!(
+        "{{\"total_entries\":{total_entries},\"active_entries\":{active_entries},\"active_enabled_entries\":{active_enabled_entries},\"active_disabled_entries\":{active_disabled_entries},\"staged_entries\":{staged_entries},\"manual_entries\":{manual_entries},\"imported_entries\":{imported_entries},\"suggested_entries\":{suggested_entries},\"active_rules\":{active_rules}}}"
+    )
 }
 
 fn format_delete_take_json(take_id: &str, reclaimed_bytes: u64) -> String {

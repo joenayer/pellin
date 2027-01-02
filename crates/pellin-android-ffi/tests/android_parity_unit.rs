@@ -2202,3 +2202,67 @@ fn android_settings_bridge_evaluate_target_package_json_reports_policy_and_guard
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_dictionary_bridge_stats_json_reports_counts_and_matches_live_rules() {
+    let dir = temp_dir("android_dict_stats");
+    let dict_path = dir.join("dictionary.json");
+    let mut bridge =
+        pellin_android_ffi::dictionary_bridge::AndroidDictionaryBridge::open(&dict_path)
+            .expect("open dictionary bridge");
+
+    // 1. Empty store returns all-zero counts without creating dictionary.json
+    let empty_json = bridge.stats_json().expect("empty stats_json");
+    assert!(
+        empty_json.contains("\"total_entries\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"active_rules\":0"),
+        "got {empty_json}"
+    );
+    assert!(!dict_path.exists());
+
+    // 2. Seed mixed active (enabled + disabled), imported, and staged suggested entries
+    let id1 = bridge
+        .stage_candidate("kuber netties", "Kubernetes")
+        .expect("stage 1");
+    let id2 = bridge
+        .stage_candidate("post gres", "PostgreSQL")
+        .expect("stage 2");
+    bridge.approve_staged(&id1).expect("approve 1");
+    bridge.approve_staged(&id2).expect("approve 2");
+    bridge.set_entry_enabled(&id2, false).expect("disable 2");
+    let imported = bridge
+        .import_corrections_txt("graph ql -> GraphQL\n")
+        .expect("import");
+    assert_eq!(imported, 1);
+    let _ = bridge
+        .record_user_edit_json("open claud", "open Claude")
+        .expect("record edit");
+
+    let stats = bridge.stats();
+    assert_eq!(stats.total_entries, 4);
+    assert_eq!(stats.active_entries, 3);
+    assert_eq!(stats.active_enabled_entries, 2);
+    assert_eq!(stats.active_disabled_entries, 1);
+    assert_eq!(stats.staged_entries, 1);
+    assert_eq!(stats.manual_entries, 2);
+    assert_eq!(stats.imported_entries, 1);
+    assert_eq!(stats.suggested_entries, 1);
+    assert_eq!(stats.active_rules, 2);
+    assert_eq!(stats.active_rules, bridge.active_rule_count());
+
+    let json = bridge.stats_json().expect("stats_json");
+    assert!(json.contains("\"total_entries\":4"), "got {json}");
+    assert!(json.contains("\"active_entries\":3"), "got {json}");
+    assert!(json.contains("\"active_enabled_entries\":2"), "got {json}");
+    assert!(json.contains("\"active_disabled_entries\":1"), "got {json}");
+    assert!(json.contains("\"staged_entries\":1"), "got {json}");
+    assert!(json.contains("\"manual_entries\":2"), "got {json}");
+    assert!(json.contains("\"imported_entries\":1"), "got {json}");
+    assert!(json.contains("\"suggested_entries\":1"), "got {json}");
+    assert!(json.contains("\"active_rules\":2"), "got {json}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -84,6 +84,32 @@ pub struct DictionaryEntry {
     pub source: EntrySource,
 }
 
+/// Read-only summary of dictionary entry counts, sovereignty status, provenance,
+/// and deduplicated live replacement rules (ADR-003).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DictionaryStats {
+    /// Total entries in the store (`active_entries + staged_entries`).
+    pub total_entries: usize,
+    /// Entries with `EntryStatus::Active` (`active_enabled_entries + active_disabled_entries`).
+    pub active_entries: usize,
+    /// `Active` entries with `enabled == true`.
+    pub active_enabled_entries: usize,
+    /// `Active` entries with `enabled == false`.
+    pub active_disabled_entries: usize,
+    /// Entries awaiting explicit user approval (`EntryStatus::Staged`).
+    pub staged_entries: usize,
+    /// Entries added directly by the user (`EntrySource::Manual`).
+    pub manual_entries: usize,
+    /// Entries imported from `corrections.txt` or external files (`EntrySource::Imported`).
+    pub imported_entries: usize,
+    /// Entries suggested from post-dictation edits (`EntrySource::Suggested`).
+    pub suggested_entries: usize,
+    /// Number of unique compiled replacement rules that [`CompiledDictionary::compile`]
+    /// activates (`Active` + `enabled` + non-empty `written`, deduplicated case-insensitively
+    /// on trimmed `spoken` keys, keep-first).
+    pub active_rules: usize,
+}
+
 /// Persistent store of active and staged dictionary entries.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DictionaryStore {
@@ -101,6 +127,53 @@ impl DictionaryStore {
     #[must_use]
     pub fn entries(&self) -> &[DictionaryEntry] {
         &self.entries
+    }
+
+    /// Computes a read-only [`DictionaryStats`] summary across all entries in the store.
+    ///
+    /// Mirrors [`CompiledDictionary::compile`] deduplication rules so `active_rules`
+    /// always equals `CompiledDictionary::compile(self.entries()).rule_count()`.
+    #[must_use]
+    pub fn stats(&self) -> DictionaryStats {
+        let mut stats = DictionaryStats {
+            total_entries: self.entries.len(),
+            ..DictionaryStats::default()
+        };
+        let mut seen_spoken: HashSet<String> = HashSet::new();
+
+        for entry in &self.entries {
+            match entry.status {
+                EntryStatus::Active => {
+                    stats.active_entries += 1;
+                    if entry.enabled {
+                        stats.active_enabled_entries += 1;
+                    } else {
+                        stats.active_disabled_entries += 1;
+                    }
+                }
+                EntryStatus::Staged => {
+                    stats.staged_entries += 1;
+                }
+            }
+            match entry.source {
+                EntrySource::Manual => stats.manual_entries += 1,
+                EntrySource::Imported => stats.imported_entries += 1,
+                EntrySource::Suggested => stats.suggested_entries += 1,
+            }
+            if entry.status == EntryStatus::Active
+                && entry.enabled
+                && !entry.written.trim().is_empty()
+            {
+                for spoken in &entry.spoken {
+                    let trimmed = spoken.trim();
+                    if !trimmed.is_empty() && seen_spoken.insert(trimmed.to_ascii_lowercase()) {
+                        stats.active_rules += 1;
+                    }
+                }
+            }
+        }
+
+        stats
     }
 
     /// Appends a fully constructed entry to the store.

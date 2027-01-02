@@ -5898,3 +5898,189 @@ fn cli_check_target_app_reports_policy_honors_settings_and_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_word_stats_reports_counts_is_readonly_and_enforces_guards() {
+    let dir = unique_temp_dir("cli_word_stats");
+    let dict_path = dir.join("dictionary.json");
+    let dict_str = dict_path.to_string_lossy().to_string();
+
+    // 1. Missing dictionary.json returns all-zero stats without creating the file
+    let empty_out = std::process::Command::new(pellin_bin())
+        .args(["--word-stats", "--dictionary", &dict_str])
+        .output()
+        .expect("run empty --word-stats");
+    assert!(
+        empty_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&empty_out.stderr)
+    );
+    let empty_json = String::from_utf8_lossy(&empty_out.stdout);
+    assert!(
+        empty_json.contains("\"total_entries\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"active_entries\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"staged_entries\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"active_rules\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        !dict_path.exists(),
+        "--word-stats must stay read-only when dictionary.json is missing"
+    );
+
+    // 2. Seed active enabled, active disabled, imported, and staged suggested entries via CLI
+    let add_active = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-word",
+            "Kubernetes",
+            "--spoken",
+            "kuber netties",
+            "--dictionary",
+            &dict_str,
+        ])
+        .output()
+        .expect("add active word");
+    assert!(
+        add_active.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add_active.stderr)
+    );
+
+    let add_disabled = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-word",
+            "PostgreSQL",
+            "--spoken",
+            "post gres",
+            "--id",
+            "pg-disabled",
+            "--disabled",
+            "--dictionary",
+            &dict_str,
+        ])
+        .output()
+        .expect("add second active word");
+    assert!(
+        add_disabled.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add_disabled.stderr)
+    );
+
+    let import_file = dir.join("import.txt");
+    std::fs::write(&import_file, "graph ql -> GraphQL\n").expect("write import");
+    let imp_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--import-words",
+            &import_file.to_string_lossy(),
+            "--dictionary",
+            &dict_str,
+        ])
+        .output()
+        .expect("import words");
+    assert!(
+        imp_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&imp_out.stderr)
+    );
+
+    let rec_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--record-edit",
+            "--dictated",
+            "open claud",
+            "--edited",
+            "open Claude",
+            "--dictionary",
+            &dict_str,
+        ])
+        .output()
+        .expect("record edit");
+    assert!(
+        rec_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&rec_out.stderr)
+    );
+
+    // 3. --word-stats --dictionary=<path> reports exact counts
+    let stats_out = std::process::Command::new(pellin_bin())
+        .args(["--word-stats", &format!("--dictionary={dict_str}")])
+        .output()
+        .expect("run --word-stats");
+    assert!(
+        stats_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&stats_out.stderr)
+    );
+    let stats_json = String::from_utf8_lossy(&stats_out.stdout);
+    assert!(
+        stats_json.contains("\"total_entries\":4"),
+        "got {stats_json}"
+    );
+    assert!(
+        stats_json.contains("\"active_entries\":3"),
+        "got {stats_json}"
+    );
+    assert!(
+        stats_json.contains("\"active_enabled_entries\":2"),
+        "got {stats_json}"
+    );
+    assert!(
+        stats_json.contains("\"active_disabled_entries\":1"),
+        "got {stats_json}"
+    );
+    assert!(
+        stats_json.contains("\"staged_entries\":1"),
+        "got {stats_json}"
+    );
+    assert!(
+        stats_json.contains("\"manual_entries\":2"),
+        "got {stats_json}"
+    );
+    assert!(
+        stats_json.contains("\"imported_entries\":1"),
+        "got {stats_json}"
+    );
+    assert!(
+        stats_json.contains("\"suggested_entries\":1"),
+        "got {stats_json}"
+    );
+    assert!(
+        stats_json.contains("\"active_rules\":2"),
+        "got {stats_json}"
+    );
+
+    // 4. Guards: duplicate --dictionary, unknown flag, positional arg, directory path
+    let dir_str = dir.to_string_lossy().to_string();
+    for bad_args in [
+        vec![
+            "--word-stats",
+            "--dictionary",
+            &dict_str,
+            "--dictionary",
+            &dict_str,
+        ],
+        vec!["--word-stats", "--bogus"],
+        vec!["--word-stats", "extra"],
+        vec!["--word-stats", "--dictionary", &dir_str],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --word-stats");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

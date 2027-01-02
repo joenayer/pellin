@@ -12,7 +12,8 @@ use pellin_common::take_lifecycle::{
 };
 use pellin_core::decode::{list_engine_availability, Engine, EngineAvailability};
 use pellin_core::dictionary::{
-    CompiledDictionary, DictionaryEntry, DictionaryStore, EntrySource, EntryStatus, LiveDictionary,
+    CompiledDictionary, DictionaryEntry, DictionaryStats, DictionaryStore, EntrySource,
+    EntryStatus, LiveDictionary,
 };
 use pellin_core::snippets::{CompiledSnippets, LiveSnippets, SnippetEntry, SnippetStore};
 use pellin_core::target_app::{
@@ -285,6 +286,12 @@ impl MyWordsModel {
     /// Number of compiled `Active` + `enabled` rules currently live in `LiveDictionary`.
     pub fn active_rule_count(&self) -> usize {
         self.live.rule_count()
+    }
+
+    /// Pure read-only dictionary sovereignty, provenance, and live rule count summary.
+    #[must_use]
+    pub fn stats(&self) -> DictionaryStats {
+        self.store.stats()
     }
 
     pub fn active_entries(&self) -> Vec<&DictionaryEntry> {

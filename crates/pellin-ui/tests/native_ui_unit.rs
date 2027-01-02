@@ -1789,3 +1789,58 @@ fn settings_model_evaluate_target_app_reflects_adr004_custom_list_and_cleanup_op
     assert!(!mail_eval.verbatim_locked);
     assert!(mail_eval.effective_cleanup);
 }
+
+#[test]
+fn my_words_model_stats_tracks_sovereignty_and_matches_live_rule_count() {
+    let dir = unique_temp_dir("my_words_stats");
+    let dict_path = dir.join("dictionary.json");
+    let live = Arc::new(
+        pellin_core::dictionary::LiveDictionary::try_new(
+            &pellin_core::dictionary::DictionaryStore::new(),
+        )
+        .expect("empty live"),
+    );
+    let mut model =
+        pellin_ui::sheets::MyWordsModel::load_or_new(&dict_path, live).expect("open model");
+
+    let empty = model.stats();
+    assert_eq!(empty.total_entries, 0);
+    assert_eq!(empty.active_rules, 0);
+    assert_eq!(empty.active_rules, model.active_rule_count());
+
+    let id1 = model
+        .stage_candidate("kuber netties", "Kubernetes", false, true)
+        .expect("stage 1");
+    let id2 = model
+        .stage_candidate("post gres", "PostgreSQL", false, true)
+        .expect("stage 2");
+    let _staged_ids = model
+        .record_user_edit("open claud", "open Claude")
+        .expect("record edit");
+
+    // Before approval: 0 active, 3 staged, 0 active_rules
+    let before = model.stats();
+    assert_eq!(before.total_entries, 3);
+    assert_eq!(before.active_entries, 0);
+    assert_eq!(before.staged_entries, 3);
+    assert_eq!(before.manual_entries, 2);
+    assert_eq!(before.suggested_entries, 1);
+    assert_eq!(before.active_rules, 0);
+    assert_eq!(before.active_rules, model.active_rule_count());
+
+    // Approve both manual entries and disable id2
+    model.approve_staged(&id1).expect("approve 1");
+    model.approve_staged(&id2).expect("approve 2");
+    model.set_entry_enabled(&id2, false).expect("disable 2");
+
+    let after = model.stats();
+    assert_eq!(after.total_entries, 3);
+    assert_eq!(after.active_entries, 2);
+    assert_eq!(after.active_enabled_entries, 1);
+    assert_eq!(after.active_disabled_entries, 1);
+    assert_eq!(after.staged_entries, 1);
+    assert_eq!(after.active_rules, 1);
+    assert_eq!(after.active_rules, model.active_rule_count());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
