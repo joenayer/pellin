@@ -218,6 +218,19 @@ impl SnippetStore {
         }
     }
 
+    /// Enables or disables all stored snippets in entry order.
+    /// Returns the IDs of snippets whose `enabled` state actually changed.
+    pub fn set_all_enabled(&mut self, enabled: bool) -> Vec<String> {
+        let mut updated = Vec::new();
+        for entry in &mut self.entries {
+            if entry.enabled != enabled {
+                entry.enabled = enabled;
+                updated.push(entry.id.clone());
+            }
+        }
+        updated
+    }
+
     /// Removes a snippet by ID. Returns `true` if a snippet was removed.
     pub fn remove_snippet(&mut self, id: &str) -> bool {
         let before = self.entries.len();

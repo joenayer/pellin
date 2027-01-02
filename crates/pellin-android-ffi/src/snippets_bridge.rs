@@ -99,6 +99,34 @@ impl AndroidSnippetsBridge {
         self.commit_change(next)
     }
 
+    /// Enables or disables all stored snippets in a single transactional commit,
+    /// skipping disk writes when no snippet changed, and returns a JSON summary.
+    pub fn set_all_enabled_json(&mut self, enabled: bool) -> io::Result<String> {
+        #[derive(serde::Serialize)]
+        struct BatchToggleSnippetsPayload<'a> {
+            updated_ids: &'a [String],
+            updated_count: usize,
+            enabled: bool,
+            total_count: usize,
+            active_patterns: usize,
+        }
+
+        let mut next = self.store.clone();
+        let updated_ids = next.set_all_enabled(enabled);
+        if !updated_ids.is_empty() {
+            self.commit_change(next)?;
+        }
+        let payload = BatchToggleSnippetsPayload {
+            updated_ids: &updated_ids,
+            updated_count: updated_ids.len(),
+            enabled,
+            total_count: self.store.entries().len(),
+            active_patterns: self.live.pattern_count(),
+        };
+        serde_json::to_string(&payload)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
     /// Removes a snippet by ID, persists atomically, and hot-reloads.
     pub fn remove_snippet(&mut self, id: &str) -> io::Result<()> {
         let mut next = self.store.clone();
