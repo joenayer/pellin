@@ -7,7 +7,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use pellin_core::snippets::{CompiledSnippets, LiveSnippets, SnippetStore};
+use pellin_core::snippets::{CompiledSnippets, LiveSnippets, SnippetStats, SnippetStore};
 
 /// Transactional wrapper over `pellin-core::snippets` for Android JNI/UniFFI callers.
 ///
@@ -50,6 +50,18 @@ impl AndroidSnippetsBridge {
     /// Number of compiled enabled snippet triggers currently live in `Aho-Corasick`.
     pub fn active_pattern_count(&self) -> usize {
         self.live.pattern_count()
+    }
+
+    /// Pure read-only snippet counts, expansion metrics, and live pattern summary.
+    #[must_use]
+    pub fn stats(&self) -> SnippetStats {
+        self.store.stats()
+    }
+
+    /// Serializes [`Self::stats`] as JSON for Android snippet sheet badges and diagnostics.
+    pub fn stats_json(&self) -> io::Result<String> {
+        serde_json::to_string(&self.stats())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
 
     /// Serializes all stored snippets as a JSON array for Android UI rendering.

@@ -2266,3 +2266,48 @@ fn android_dictionary_bridge_stats_json_reports_counts_and_matches_live_rules() 
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_snippets_bridge_stats_json_reports_counts_and_matches_live_patterns() {
+    let dir = temp_dir("android_snippets_stats");
+    let snip_path = dir.join("snippets.json");
+    let mut bridge = pellin_android_ffi::snippets_bridge::AndroidSnippetsBridge::open(&snip_path)
+        .expect("open snippets bridge");
+
+    // 1. Empty store returns exact all-zero 6-key JSON without creating snippets.json
+    let empty_json = bridge.stats_json().expect("empty stats_json");
+    assert_eq!(
+        empty_json,
+        "{\"total_snippets\":0,\"enabled_snippets\":0,\"disabled_snippets\":0,\"active_patterns\":0,\"multiline_snippets\":0,\"total_expansion_bytes\":0}"
+    );
+    assert!(!snip_path.exists());
+
+    // 2. Seed enabled single-line + disabled multi-line + enabled multi-line snippets
+    let _id1 = bridge
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add 1");
+    let id2 = bridge
+        .add_snippet("sign off", "Best,\nJoel")
+        .expect("add 2");
+    let _id3 = bridge
+        .add_snippet("office addr", "123 Main St\nSuite 400")
+        .expect("add 3");
+    bridge.set_enabled(&id2, false).expect("disable 2");
+
+    let stats = bridge.stats();
+    assert_eq!(stats.total_snippets, 3);
+    assert_eq!(stats.enabled_snippets, 2);
+    assert_eq!(stats.disabled_snippets, 1);
+    assert_eq!(stats.active_patterns, 2);
+    assert_eq!(stats.multiline_snippets, 2);
+    assert_eq!(stats.total_expansion_bytes, 51);
+    assert_eq!(stats.active_patterns, bridge.active_pattern_count());
+
+    let json = bridge.stats_json().expect("stats_json");
+    assert_eq!(
+        json,
+        "{\"total_snippets\":3,\"enabled_snippets\":2,\"disabled_snippets\":1,\"active_patterns\":2,\"multiline_snippets\":2,\"total_expansion_bytes\":51}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

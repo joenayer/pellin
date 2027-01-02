@@ -101,6 +101,26 @@ pub struct SnippetEntry {
     pub enabled: bool,
 }
 
+/// Read-only summary of stored voice snippets, expansion payload metrics,
+/// and deduplicated compiled trigger count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetStats {
+    /// Total snippets in the store (`enabled_snippets + disabled_snippets`).
+    pub total_snippets: usize,
+    /// Snippets with `enabled == true`.
+    pub enabled_snippets: usize,
+    /// Snippets with `enabled == false`.
+    pub disabled_snippets: usize,
+    /// Number of unique compiled trigger rules that [`CompiledSnippets::compile`]
+    /// activates (`enabled` + non-empty trimmed `trigger` + non-empty `expansion`,
+    /// deduplicated ASCII-case-insensitively on trimmed `trigger`, keep-first).
+    pub active_patterns: usize,
+    /// Snippets whose `expansion` contains at least one newline (`'\n'`).
+    pub multiline_snippets: usize,
+    /// Sum of `expansion.len()` in bytes across all stored snippets.
+    pub total_expansion_bytes: usize,
+}
+
 /// Persistent store of user-authored voice snippets.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnippetStore {
@@ -118,6 +138,42 @@ impl SnippetStore {
     #[must_use]
     pub fn entries(&self) -> &[SnippetEntry] {
         &self.entries
+    }
+
+    /// Computes a read-only [`SnippetStats`] summary across all stored snippets.
+    ///
+    /// Mirrors [`CompiledSnippets::compile`] deduplication rules so `active_patterns`
+    /// always equals `CompiledSnippets::compile(self.entries()).pattern_count()`.
+    #[must_use]
+    pub fn stats(&self) -> SnippetStats {
+        let mut stats = SnippetStats {
+            total_snippets: self.entries.len(),
+            ..SnippetStats::default()
+        };
+        let mut seen_triggers: HashSet<String> = HashSet::new();
+
+        for entry in &self.entries {
+            if entry.enabled {
+                stats.enabled_snippets += 1;
+            } else {
+                stats.disabled_snippets += 1;
+            }
+            if entry.expansion.contains('\n') {
+                stats.multiline_snippets += 1;
+            }
+            stats.total_expansion_bytes = stats
+                .total_expansion_bytes
+                .saturating_add(entry.expansion.len());
+
+            if entry.enabled && !entry.expansion.is_empty() {
+                let trigger = entry.trigger.trim();
+                if !trigger.is_empty() && seen_triggers.insert(trigger.to_ascii_lowercase()) {
+                    stats.active_patterns += 1;
+                }
+            }
+        }
+
+        stats
     }
 
     /// Pure read-only offline search and filter across all stored snippets.

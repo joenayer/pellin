@@ -1844,3 +1844,37 @@ fn my_words_model_stats_tracks_sovereignty_and_matches_live_rule_count() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn snippets_model_stats_tracks_enabled_multiline_bytes_and_live_patterns() {
+    let dir = unique_temp_dir("snippets_model_stats");
+    let snip_path = dir.join("snippets.json");
+    let live = std::sync::Arc::new(pellin_core::snippets::LiveSnippets::empty());
+    let mut model =
+        pellin_ui::sheets::SnippetsModel::load_or_new(&snip_path, std::sync::Arc::clone(&live))
+            .expect("load_or_new snippets");
+
+    let empty = model.stats();
+    assert_eq!(empty.total_snippets, 0);
+    assert_eq!(empty.active_patterns, 0);
+    assert_eq!(empty.active_patterns, live.pattern_count());
+    assert!(!snip_path.exists());
+
+    let e1 = model
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add 1");
+    let e2 = model.add_snippet("sign off", "Best,\nJoel").expect("add 2");
+    model.set_enabled(&e2.id, false).expect("disable 2");
+    let _ = e1;
+
+    let stats = model.stats();
+    assert_eq!(stats.total_snippets, 2);
+    assert_eq!(stats.enabled_snippets, 1);
+    assert_eq!(stats.disabled_snippets, 1);
+    assert_eq!(stats.active_patterns, 1);
+    assert_eq!(stats.multiline_snippets, 1);
+    assert_eq!(stats.total_expansion_bytes, 30);
+    assert_eq!(stats.active_patterns, live.pattern_count());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
