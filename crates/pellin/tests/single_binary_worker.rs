@@ -5236,3 +5236,184 @@ fn cli_batch_toggle_words_parity_sovereignty_and_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_clear_words_parity_filters_and_guards() {
+    let dir = unique_temp_dir("cli_clear_words");
+    let dict_path = dir.join("dictionary.json");
+    let dict_str = dict_path.to_string_lossy().to_string();
+
+    // 1. Missing/empty store no-op returns zero counts without creating dictionary.json
+    let empty_out = std::process::Command::new(pellin_bin())
+        .args(["--clear-words", "--dictionary", &dict_str])
+        .output()
+        .expect("run empty --clear-words");
+    assert!(
+        empty_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&empty_out.stderr)
+    );
+    let empty_json = String::from_utf8_lossy(&empty_out.stdout);
+    assert!(
+        empty_json.contains("\"removed_ids\":[]"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"removed_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"active_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"staged_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"remaining_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"active_rules\":0"),
+        "got {empty_json}"
+    );
+    assert!(!dict_path.exists());
+
+    // Seed two active entries (one disabled) and one staged entry via CLI
+    for args in [
+        vec![
+            "--add-word",
+            "Kubernetes",
+            "--spoken",
+            "kuber netes",
+            "--id",
+            "w-a1",
+            "--dictionary",
+            &dict_str,
+        ],
+        vec![
+            "--add-word",
+            "PostgreSQL",
+            "--spoken",
+            "post gres",
+            "--id",
+            "w-a2",
+            "--dictionary",
+            &dict_str,
+        ],
+        vec!["--disable-word", "w-a2", "--dictionary", &dict_str],
+        vec![
+            "--add-word",
+            "kubectl",
+            "--spoken",
+            "kube ctl",
+            "--id",
+            "w-s1",
+            "--staged",
+            "--dictionary",
+            &dict_str,
+        ],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("seed word");
+        assert!(
+            out.status.success(),
+            "seed failed for {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 2. --clear-words --status active --enabled false removes only w-a2
+    let dis_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--clear-words",
+            "--status",
+            "active",
+            "--enabled=false",
+            &format!("--dictionary={dict_str}"),
+        ])
+        .output()
+        .expect("run filtered --clear-words");
+    assert!(
+        dis_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dis_out.stderr)
+    );
+    let dis_json = String::from_utf8_lossy(&dis_out.stdout);
+    assert!(
+        dis_json.contains("\"removed_ids\":[\"w-a2\"]"),
+        "got {dis_json}"
+    );
+    assert!(dis_json.contains("\"removed_count\":1"), "got {dis_json}");
+    assert!(dis_json.contains("\"active_count\":1"), "got {dis_json}");
+    assert!(dis_json.contains("\"staged_count\":1"), "got {dis_json}");
+    assert!(dis_json.contains("\"remaining_count\":2"), "got {dis_json}");
+    assert!(dis_json.contains("\"active_rules\":1"), "got {dis_json}");
+
+    // 3. Repeated filtered --clear-words is an idempotent no-op preserving exact disk bytes
+    let raw_before = std::fs::read(&dict_path).expect("read dictionary.json");
+    let noop_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--clear-words",
+            "--status=active",
+            "--enabled",
+            "false",
+            "--dictionary",
+            &dict_str,
+        ])
+        .output()
+        .expect("run noop --clear-words");
+    assert!(noop_out.status.success());
+    let noop_json = String::from_utf8_lossy(&noop_out.stdout);
+    assert!(noop_json.contains("\"removed_ids\":[]"), "got {noop_json}");
+    assert!(noop_json.contains("\"removed_count\":0"), "got {noop_json}");
+    let raw_after = std::fs::read(&dict_path).expect("re-read dictionary.json");
+    assert_eq!(raw_before, raw_after);
+
+    // 4. --clear-words (unfiltered) removes w-a1 and w-s1 in order
+    let all_out = std::process::Command::new(pellin_bin())
+        .args(["--clear-words", "--dictionary", &dict_str])
+        .output()
+        .expect("run unfiltered --clear-words");
+    assert!(
+        all_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&all_out.stderr)
+    );
+    let all_json = String::from_utf8_lossy(&all_out.stdout);
+    assert!(
+        all_json.contains("\"removed_ids\":[\"w-a1\",\"w-s1\"]"),
+        "got {all_json}"
+    );
+    assert!(all_json.contains("\"removed_count\":2"), "got {all_json}");
+    assert!(all_json.contains("\"active_count\":0"), "got {all_json}");
+    assert!(all_json.contains("\"staged_count\":0"), "got {all_json}");
+    assert!(all_json.contains("\"remaining_count\":0"), "got {all_json}");
+    assert!(all_json.contains("\"active_rules\":0"), "got {all_json}");
+
+    // 5. Guards: invalid --status, invalid --enabled, duplicate flags, unknown flag, positional, directory path
+    let dir_str = dir.to_string_lossy().to_string();
+    for bad_args in [
+        vec!["--clear-words", "--status", "bogus"],
+        vec!["--clear-words", "--enabled", "maybe"],
+        vec!["--clear-words", "--status", "active", "--status", "staged"],
+        vec!["--clear-words", "--enabled", "true", "--enabled", "false"],
+        vec!["--clear-words", "--bogus"],
+        vec!["--clear-words", "extra"],
+        vec!["--clear-words", "--dictionary", &dir_str],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --clear-words");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

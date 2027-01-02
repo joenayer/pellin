@@ -444,6 +444,22 @@ impl MyWordsModel {
         self.commit_active_change(next)
     }
 
+    /// Removes entries matching optional `status_filter` and `enabled_filter` in a
+    /// single atomic transaction (pre-compile -> atomic save -> live swap), skipping
+    /// disk writes and recompilation when no entry matched.
+    pub fn clear_entries(
+        &mut self,
+        status_filter: Option<EntryStatus>,
+        enabled_filter: Option<bool>,
+    ) -> io::Result<Vec<String>> {
+        let mut next = self.store.clone();
+        let removed_ids = next.clear_entries(status_filter, enabled_filter);
+        if !removed_ids.is_empty() {
+            self.commit_active_change(next)?;
+        }
+        Ok(removed_ids)
+    }
+
     /// Updates an existing `Active` or `Staged` entry in place while preserving its
     /// `id`, `status`, `source`, and `enabled` state.
     ///
