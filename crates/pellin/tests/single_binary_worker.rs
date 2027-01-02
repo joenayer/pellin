@@ -5088,3 +5088,151 @@ fn cli_clear_snippets_parity_and_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_batch_toggle_words_parity_sovereignty_and_guards() {
+    let dir = unique_temp_dir("cli_batch_toggle_words");
+    let dict_path = dir.join("dictionary.json");
+    let dict_str = dict_path.to_string_lossy().to_string();
+
+    // 1. Missing/empty store no-op returns zero counts without creating dictionary.json
+    let empty_out = std::process::Command::new(pellin_bin())
+        .args(["--disable-all-words", "--dictionary", &dict_str])
+        .output()
+        .expect("run empty --disable-all-words");
+    assert!(
+        empty_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&empty_out.stderr)
+    );
+    let empty_json = String::from_utf8_lossy(&empty_out.stdout);
+    assert!(
+        empty_json.contains("\"updated_ids\":[]"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"updated_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(empty_json.contains("\"enabled\":false"), "got {empty_json}");
+    assert!(
+        empty_json.contains("\"active_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"staged_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"active_rules\":0"),
+        "got {empty_json}"
+    );
+    assert!(!dict_path.exists());
+
+    // Seed two active entries and one staged entry via CLI
+    for args in [
+        vec![
+            "--add-word",
+            "Kubernetes",
+            "--spoken",
+            "kuber netes",
+            "--dictionary",
+            &dict_str,
+        ],
+        vec![
+            "--add-word",
+            "PostgreSQL",
+            "--spoken",
+            "post gres",
+            "--dictionary",
+            &dict_str,
+        ],
+        vec![
+            "--add-word",
+            "kubectl",
+            "--spoken",
+            "kube ctl",
+            "--staged",
+            "--dictionary",
+            &dict_str,
+        ],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("seed word");
+        assert!(
+            out.status.success(),
+            "seed failed for {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 2. --disable-all-words disables both active entries and leaves staged untouched
+    let dis_out = std::process::Command::new(pellin_bin())
+        .args(["--disable-all-words", &format!("--dictionary={dict_str}")])
+        .output()
+        .expect("run --disable-all-words");
+    assert!(
+        dis_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dis_out.stderr)
+    );
+    let dis_json = String::from_utf8_lossy(&dis_out.stdout);
+    assert!(dis_json.contains("\"updated_count\":2"), "got {dis_json}");
+    assert!(dis_json.contains("\"enabled\":false"), "got {dis_json}");
+    assert!(dis_json.contains("\"active_count\":2"), "got {dis_json}");
+    assert!(dis_json.contains("\"staged_count\":1"), "got {dis_json}");
+    assert!(dis_json.contains("\"active_rules\":0"), "got {dis_json}");
+
+    // 3. Repeated --disable-all-words is an idempotent no-op
+    let noop_out = std::process::Command::new(pellin_bin())
+        .args(["--disable-all-words", "--dictionary", &dict_str])
+        .output()
+        .expect("run noop --disable-all-words");
+    assert!(noop_out.status.success());
+    let noop_json = String::from_utf8_lossy(&noop_out.stdout);
+    assert!(noop_json.contains("\"updated_ids\":[]"), "got {noop_json}");
+    assert!(noop_json.contains("\"updated_count\":0"), "got {noop_json}");
+
+    // 4. --enable-all-words re-enables both active entries; staged stays staged
+    let en_out = std::process::Command::new(pellin_bin())
+        .args(["--enable-all-words", "--dictionary", &dict_str])
+        .output()
+        .expect("run --enable-all-words");
+    assert!(
+        en_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&en_out.stderr)
+    );
+    let en_json = String::from_utf8_lossy(&en_out.stdout);
+    assert!(en_json.contains("\"updated_count\":2"), "got {en_json}");
+    assert!(en_json.contains("\"enabled\":true"), "got {en_json}");
+    assert!(en_json.contains("\"active_count\":2"), "got {en_json}");
+    assert!(en_json.contains("\"staged_count\":1"), "got {en_json}");
+    assert!(en_json.contains("\"active_rules\":2"), "got {en_json}");
+
+    // 5. Guards: unknown flag, extra positional, duplicate --dictionary
+    for bad_args in [
+        vec!["--enable-all-words", "--bogus"],
+        vec!["--disable-all-words", "extra"],
+        vec![
+            "--enable-all-words",
+            "--dictionary",
+            &dict_str,
+            "--dictionary",
+            &dict_str,
+        ],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid batch toggle words");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

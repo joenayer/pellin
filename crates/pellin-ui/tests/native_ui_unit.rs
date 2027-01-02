@@ -1538,3 +1538,76 @@ fn snippets_model_clear_snippets_hot_reloads_and_skips_noop_writes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn my_words_model_set_all_active_enabled_hot_reloads_and_skips_noop_writes() {
+    let dir = unique_temp_dir("my_words_model_batch_toggle");
+    let dict_path = dir.join("dictionary.json");
+    let live = std::sync::Arc::new(
+        pellin_core::dictionary::LiveDictionary::try_new(
+            &pellin_core::dictionary::DictionaryStore::new(),
+        )
+        .expect("empty live dictionary"),
+    );
+    let mut model = pellin_ui::sheets::MyWordsModel::load_or_new(&dict_path, live.clone())
+        .expect("load empty model");
+
+    // Empty store no-op must not create dictionary.json
+    assert!(model
+        .set_all_active_enabled(false)
+        .expect("empty disable")
+        .is_empty());
+    assert!(model
+        .set_all_active_enabled(true)
+        .expect("empty enable")
+        .is_empty());
+    assert!(!dict_path.exists());
+
+    let a1 = model
+        .stage_candidate("kuber netes", "Kubernetes", false, true)
+        .expect("stage a1");
+    let a2 = model
+        .stage_candidate("post gres", "PostgreSQL", false, true)
+        .expect("stage a2");
+    let staged = model
+        .stage_candidate("kube ctl", "kubectl", false, true)
+        .expect("stage s1");
+    model.approve_staged(&a1).expect("approve a1");
+    model.approve_staged(&a2).expect("approve a2");
+    model.set_entry_enabled(&a2, false).expect("disable a2");
+    assert_eq!(live.rule_count(), 1);
+    assert_eq!(live.apply("kuber netes"), "Kubernetes");
+
+    // Disable all active -> only a1 changed; live matcher drops to 0 rules; staged untouched
+    let disabled = model
+        .set_all_active_enabled(false)
+        .expect("disable all active");
+    assert_eq!(disabled, vec![a1.clone()]);
+    assert_eq!(live.rule_count(), 0);
+    assert_eq!(live.apply("kuber netes"), "kuber netes");
+    assert_eq!(model.staged_entries().len(), 1);
+    assert_eq!(model.staged_entries()[0].id, staged);
+
+    // Repeated disable-all is a no-op and preserves exact disk bytes
+    let raw_before = std::fs::read(&dict_path).expect("read dictionary.json");
+    assert!(model
+        .set_all_active_enabled(false)
+        .expect("noop disable")
+        .is_empty());
+    let raw_after = std::fs::read(&dict_path).expect("re-read dictionary.json");
+    assert_eq!(raw_before, raw_after);
+
+    // Enable all active -> both a1 and a2 enabled in order; staged remains staged (not live)
+    let enabled = model
+        .set_all_active_enabled(true)
+        .expect("enable all active");
+    assert_eq!(enabled, vec![a1, a2]);
+    assert_eq!(live.rule_count(), 2);
+    assert_eq!(
+        live.apply("kuber netes and post gres with kube ctl"),
+        "Kubernetes and PostgreSQL with kube ctl"
+    );
+    assert_eq!(model.staged_entries().len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

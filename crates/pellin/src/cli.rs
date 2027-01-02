@@ -1,7 +1,7 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--clear-takes`, `--show-settings`,
 //! `--update-settings`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
-//! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--remove-word`,
+//! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--enable-all-words`, `--disable-all-words`, `--remove-word`,
 //! `--postprocess`).
 
 use std::env;
@@ -363,6 +363,34 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --disable-word failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--enable-all-words" => {
+            match parse_single_path_flag(&args[1..], "--dictionary")
+                .and_then(|dict_path| run_set_all_words_enabled(dict_path.as_deref(), true))
+                .and_then(|report| {
+                    write_stdout(&format!("{}\n", format_batch_toggle_words_json(&report)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --enable-all-words failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--disable-all-words" => {
+            match parse_single_path_flag(&args[1..], "--dictionary")
+                .and_then(|dict_path| run_set_all_words_enabled(dict_path.as_deref(), false))
+                .and_then(|report| {
+                    write_stdout(&format!("{}\n", format_batch_toggle_words_json(&report)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --disable-all-words failed: {err}");
                     process::exit(1);
                 }
             }
@@ -1737,6 +1765,63 @@ fn run_reject_all_words(dict_path: Option<&Path>) -> io::Result<BatchRejectWords
         active_count,
         staged_count,
     })
+}
+
+struct BatchToggleWordsReport {
+    updated_ids: Vec<String>,
+    enabled: bool,
+    active_count: usize,
+    staged_count: usize,
+    active_rules: usize,
+}
+
+fn run_set_all_words_enabled(
+    dict_path: Option<&Path>,
+    enabled: bool,
+) -> io::Result<BatchToggleWordsReport> {
+    let path = dict_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_dictionary_path);
+    let mut store = match DictionaryStore::load_json(&path) {
+        Ok(loaded) => loaded,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DictionaryStore::new(),
+        Err(err) => return Err(err),
+    };
+    let updated_ids = store.set_all_active_enabled(enabled);
+    let compiled = CompiledDictionary::compile(store.entries())
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    if !updated_ids.is_empty() {
+        store.save_atomic_json(&path)?;
+    }
+    let active_count = store
+        .entries()
+        .iter()
+        .filter(|e| e.status == EntryStatus::Active)
+        .count();
+    let staged_count = store
+        .entries()
+        .iter()
+        .filter(|e| e.status == EntryStatus::Staged)
+        .count();
+    Ok(BatchToggleWordsReport {
+        updated_ids,
+        enabled,
+        active_count,
+        staged_count,
+        active_rules: compiled.rule_count(),
+    })
+}
+
+fn format_batch_toggle_words_json(report: &BatchToggleWordsReport) -> String {
+    format!(
+        "{{\"updated_ids\":{},\"updated_count\":{},\"enabled\":{},\"active_count\":{},\"staged_count\":{},\"active_rules\":{}}}",
+        format_json_string_array(&report.updated_ids),
+        report.updated_ids.len(),
+        report.enabled,
+        report.active_count,
+        report.staged_count,
+        report.active_rules
+    )
 }
 
 fn format_json_string_array(items: &[String]) -> String {

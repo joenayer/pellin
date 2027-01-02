@@ -191,6 +191,20 @@ impl DictionaryStore {
         }
     }
 
+    /// Enables or disables every `Active` entry in entry order, leaving all `Staged`
+    /// entries untouched (ADR-003 staged sovereignty). Returns the IDs of `Active`
+    /// entries whose `enabled` state actually changed.
+    pub fn set_all_active_enabled(&mut self, enabled: bool) -> Vec<String> {
+        let mut updated = Vec::new();
+        for entry in &mut self.entries {
+            if entry.status == EntryStatus::Active && entry.enabled != enabled {
+                entry.enabled = enabled;
+                updated.push(entry.id.clone());
+            }
+        }
+        updated
+    }
+
     /// Removes an entry of any status by ID.
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.entries.len();
