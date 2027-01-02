@@ -2,7 +2,7 @@
 //!
 //! Provides `--list-snippets`, `--search-snippets`, `--add-snippet`, `--update-snippet`,
 //! `--enable-snippet`, `--disable-snippet`, `--enable-all-snippets`, `--disable-all-snippets`,
-//! `--remove-snippet`, `--import-snippets`, and `--export-snippets` backed by
+//! `--remove-snippet`, `--clear-snippets`, `--import-snippets`, and `--export-snippets` backed by
 //! `pellin-ui::sheets::SnippetsModel` (transactional compile -> atomic save -> swap) and
 //! `pellin-core::snippets::SnippetStore` (symlink/size/validation guards).
 
@@ -175,6 +175,20 @@ pub(crate) fn try_handle_snippet_command(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --remove-snippet failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        Some("--clear-snippets") => {
+            match parse_clear_snippets_cli_args(&args[1..])
+                .and_then(run_clear_snippets)
+                .and_then(|report| {
+                    write_stdout(&format!("{}\n", format_clear_snippets_json(&report)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --clear-snippets failed: {err}");
                     process::exit(1);
                 }
             }
@@ -450,6 +464,88 @@ fn run_remove_snippet(id: &str, snippets_path: &Path) -> io::Result<usize> {
     let mut model = SnippetsModel::load_or_new(snippets_path, live)?;
     model.remove_snippet(id)?;
     Ok(model.active_pattern_count())
+}
+
+struct ClearSnippetsArgs {
+    enabled: Option<bool>,
+    snippets_path: PathBuf,
+}
+
+struct ClearSnippetsReport {
+    removed_ids: Vec<String>,
+    remaining_count: usize,
+    active_patterns: usize,
+}
+
+fn parse_clear_snippets_cli_args(args: &[String]) -> io::Result<ClearSnippetsArgs> {
+    let mut enabled: Option<bool> = None;
+    let mut snippets_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--enabled" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--enabled requires a boolean value (true or false)",
+                )
+            })?;
+            parse_bool_filter_flag(&mut enabled, "--enabled", val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--enabled=") {
+            parse_bool_filter_flag(&mut enabled, "--enabled", val)?;
+            i += 1;
+        } else if arg == "--snippets" {
+            let val = next_flag_path(args, i, "--snippets", "file")?;
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--snippets=") {
+            assign_unique_path(&mut snippets_path, "--snippets", val, "file")?;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected positional argument `{arg}`"),
+            ));
+        }
+    }
+
+    Ok(ClearSnippetsArgs {
+        enabled,
+        snippets_path: snippets_path.unwrap_or_else(default_snippets_path),
+    })
+}
+
+fn run_clear_snippets(spec: ClearSnippetsArgs) -> io::Result<ClearSnippetsReport> {
+    let live = Arc::new(LiveSnippets::empty());
+    let mut model = SnippetsModel::load_or_new(&spec.snippets_path, live)?;
+    let removed_ids = model.clear_snippets(spec.enabled)?;
+    Ok(ClearSnippetsReport {
+        removed_ids,
+        remaining_count: model.entries().len(),
+        active_patterns: model.active_pattern_count(),
+    })
+}
+
+fn format_clear_snippets_json(report: &ClearSnippetsReport) -> String {
+    let ids: Vec<String> = report
+        .removed_ids
+        .iter()
+        .map(|id| format!("\"{}\"", escape_json(id)))
+        .collect();
+    format!(
+        "{{\"removed_ids\":[{}],\"removed_count\":{},\"remaining_count\":{},\"active_patterns\":{}}}",
+        ids.join(","),
+        report.removed_ids.len(),
+        report.remaining_count,
+        report.active_patterns
+    )
 }
 
 fn format_snippet_entry_json(entry: &SnippetEntry) -> String {

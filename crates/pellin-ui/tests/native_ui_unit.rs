@@ -1466,3 +1466,75 @@ fn snippets_model_set_all_enabled_hot_reloads_and_skips_noop_writes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn snippets_model_clear_snippets_hot_reloads_and_skips_noop_writes() {
+    let dir = unique_temp_dir("snippets_model_clear_snippets");
+    let snip_path = dir.join("snippets.json");
+    let live = std::sync::Arc::new(pellin_core::snippets::LiveSnippets::empty());
+    let mut model = pellin_ui::sheets::SnippetsModel::load_or_new(&snip_path, live.clone())
+        .expect("load empty model");
+
+    // Empty store no-op must not create snippets.json
+    assert!(model
+        .clear_snippets(None)
+        .expect("empty clear all")
+        .is_empty());
+    assert!(model
+        .clear_snippets(Some(true))
+        .expect("empty clear enabled")
+        .is_empty());
+    assert!(model
+        .clear_snippets(Some(false))
+        .expect("empty clear disabled")
+        .is_empty());
+    assert!(!snip_path.exists());
+
+    let e1 = model
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add e1");
+    let e2 = model
+        .add_snippet_with_enabled("sign off", "Best, Joel", false)
+        .expect("add e2");
+    let e3 = model
+        .add_snippet("support email", "help@example.com")
+        .expect("add e3");
+    assert_eq!(model.active_pattern_count(), 2);
+    assert_eq!(
+        live.apply("my calendly / support email"),
+        "https://cal.com/joel / help@example.com"
+    );
+
+    // Clear disabled only -> removes e2, keeps live matcher with 2 active patterns
+    let removed_disabled = model.clear_snippets(Some(false)).expect("clear disabled");
+    assert_eq!(removed_disabled, vec![e2.id.clone()]);
+    assert_eq!(model.entries().len(), 2);
+    assert_eq!(model.active_pattern_count(), 2);
+
+    // Repeated clear disabled is a no-op and preserves exact persisted file bytes
+    let raw_before = std::fs::read(&snip_path).expect("read snippets.json");
+    assert!(model
+        .clear_snippets(Some(false))
+        .expect("noop clear disabled")
+        .is_empty());
+    let raw_after = std::fs::read(&snip_path).expect("re-read snippets.json");
+    assert_eq!(raw_before, raw_after);
+
+    // Clear all -> removes e1 and e3, live matcher immediately drops to 0 patterns
+    let removed_all = model.clear_snippets(None).expect("clear all");
+    assert_eq!(removed_all, vec![e1.id.clone(), e3.id.clone()]);
+    assert!(model.entries().is_empty());
+    assert_eq!(model.active_pattern_count(), 0);
+    assert_eq!(
+        live.apply("my calendly / support email"),
+        "my calendly / support email"
+    );
+
+    // Persisted cleanly on reload
+    let reloaded =
+        pellin_ui::sheets::SnippetsModel::load_or_new(&snip_path, live.clone()).expect("reload");
+    assert!(reloaded.entries().is_empty());
+    assert_eq!(reloaded.active_pattern_count(), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

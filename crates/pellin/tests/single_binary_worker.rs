@@ -4933,3 +4933,158 @@ fn cli_batch_toggle_snippets_parity_and_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_clear_snippets_parity_and_guards() {
+    let dir = unique_temp_dir("cli_clear_snippets");
+    let snip_path = dir.join("snippets.json");
+    let snip_str = snip_path.to_string_lossy().to_string();
+
+    // 1. Missing/empty store no-op returns zero counts without creating snippets.json
+    let empty_out = std::process::Command::new(pellin_bin())
+        .args(["--clear-snippets", "--snippets", &snip_str])
+        .output()
+        .expect("run empty --clear-snippets");
+    assert!(
+        empty_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&empty_out.stderr)
+    );
+    let empty_json = String::from_utf8_lossy(&empty_out.stdout);
+    assert!(
+        empty_json.contains("\"removed_ids\":[]"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"removed_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"remaining_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"active_patterns\":0"),
+        "got {empty_json}"
+    );
+    assert!(!snip_path.exists());
+
+    // Seed three snippets (two enabled, one disabled) via CLI
+    for args in [
+        vec![
+            "--add-snippet",
+            "my calendly",
+            "https://cal.com/joel",
+            "--snippets",
+            &snip_str,
+        ],
+        vec![
+            "--add-snippet",
+            "sign off",
+            "Best, Joel",
+            "--disabled",
+            "--snippets",
+            &snip_str,
+        ],
+        vec![
+            "--add-snippet",
+            "support email",
+            "help@example.com",
+            "--snippets",
+            &snip_str,
+        ],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&args)
+            .output()
+            .expect("seed snippet");
+        assert!(out.status.success());
+    }
+
+    // 2. --clear-snippets --enabled=false removes only the disabled snippet
+    let dis_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--clear-snippets",
+            "--enabled=false",
+            "--snippets",
+            &snip_str,
+        ])
+        .output()
+        .expect("run --clear-snippets --enabled=false");
+    assert!(
+        dis_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dis_out.stderr)
+    );
+    let dis_json = String::from_utf8_lossy(&dis_out.stdout);
+    assert!(dis_json.contains("\"removed_count\":1"), "got {dis_json}");
+    assert!(dis_json.contains("\"remaining_count\":2"), "got {dis_json}");
+    assert!(dis_json.contains("\"active_patterns\":2"), "got {dis_json}");
+
+    // 3. Repeated --clear-snippets --enabled false is an idempotent no-op
+    let noop_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--clear-snippets",
+            "--enabled",
+            "false",
+            &format!("--snippets={snip_str}"),
+        ])
+        .output()
+        .expect("run noop --clear-snippets --enabled false");
+    assert!(noop_out.status.success());
+    let noop_json = String::from_utf8_lossy(&noop_out.stdout);
+    assert!(noop_json.contains("\"removed_ids\":[]"), "got {noop_json}");
+    assert!(noop_json.contains("\"removed_count\":0"), "got {noop_json}");
+    assert!(
+        noop_json.contains("\"remaining_count\":2"),
+        "got {noop_json}"
+    );
+    assert!(
+        noop_json.contains("\"active_patterns\":2"),
+        "got {noop_json}"
+    );
+
+    // 4. --clear-snippets (unfiltered) clears the remaining 2 enabled snippets
+    let all_out = std::process::Command::new(pellin_bin())
+        .args(["--clear-snippets", "--snippets", &snip_str])
+        .output()
+        .expect("run --clear-snippets all");
+    assert!(all_out.status.success());
+    let all_json = String::from_utf8_lossy(&all_out.stdout);
+    assert!(all_json.contains("\"removed_count\":2"), "got {all_json}");
+    assert!(all_json.contains("\"remaining_count\":0"), "got {all_json}");
+    assert!(all_json.contains("\"active_patterns\":0"), "got {all_json}");
+
+    // 5. Guards: unknown flag, extra positional, invalid/missing/duplicate --enabled, duplicate --snippets
+    for bad_args in [
+        vec!["--clear-snippets", "--bogus"],
+        vec!["--clear-snippets", "extra"],
+        vec!["--clear-snippets", "--enabled", "maybe"],
+        vec!["--clear-snippets", "--enabled"],
+        vec![
+            "--clear-snippets",
+            "--enabled",
+            "true",
+            "--enabled",
+            "false",
+        ],
+        vec![
+            "--clear-snippets",
+            "--snippets",
+            &snip_str,
+            "--snippets",
+            &snip_str,
+        ],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --clear-snippets");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -419,3 +419,49 @@ fn set_all_enabled_toggles_only_changed_entries_and_is_idempotent() {
     // Second enable-all is a pure idempotent no-op
     assert!(store.set_all_enabled(true).is_empty());
 }
+
+#[test]
+fn clear_snippets_filters_by_enabled_preserves_order_and_is_idempotent() {
+    let mut store = SnippetStore::new();
+    // Empty store is a no-op across all filters
+    assert!(store.clear_snippets(None).is_empty());
+    assert!(store.clear_snippets(Some(true)).is_empty());
+    assert!(store.clear_snippets(Some(false)).is_empty());
+
+    let e1 = store
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add e1");
+    let e2 = store.add_snippet("sign off", "Best, Joel").expect("add e2");
+    let e3 = store
+        .add_snippet("support email", "help@example.com")
+        .expect("add e3");
+    let e4 = store
+        .add_snippet("office addr", "123 Main St")
+        .expect("add e4");
+    assert!(store.set_enabled(&e2.id, false));
+    assert!(store.set_enabled(&e4.id, false));
+
+    // Clear disabled only -> removes e2 and e4 in original entry order
+    let cleared_disabled = store.clear_snippets(Some(false));
+    assert_eq!(cleared_disabled, vec![e2.id.clone(), e4.id.clone()]);
+    assert_eq!(store.entries().len(), 2);
+    assert_eq!(store.entries()[0].id, e1.id);
+    assert_eq!(store.entries()[1].id, e3.id);
+
+    // Repeated clear disabled is a pure no-op
+    assert!(store.clear_snippets(Some(false)).is_empty());
+
+    // Clear enabled only -> removes e1 and e3 in original entry order
+    let cleared_enabled = store.clear_snippets(Some(true));
+    assert_eq!(cleared_enabled, vec![e1.id.clone(), e3.id.clone()]);
+    assert!(store.entries().is_empty());
+
+    // Re-seed mixed entries and clear all (None)
+    let e5 = store.add_snippet("alpha", "A").expect("add e5");
+    let e6 = store.add_snippet("beta", "B").expect("add e6");
+    assert!(store.set_enabled(&e6.id, false));
+    let cleared_all = store.clear_snippets(None);
+    assert_eq!(cleared_all, vec![e5.id.clone(), e6.id.clone()]);
+    assert!(store.entries().is_empty());
+    assert!(store.clear_snippets(None).is_empty());
+}
