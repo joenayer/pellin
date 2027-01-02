@@ -2105,3 +2105,100 @@ fn android_settings_bridge_clear_verbatim_apps_is_atomic_idempotent_and_preserve
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_settings_bridge_evaluate_target_package_json_reports_policy_and_guards() {
+    let dir = std::env::temp_dir().join(format!(
+        "pellin-android-check-target-app-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let settings_path = dir.join("settings.json");
+
+    let mut bridge = pellin_android_ffi::engine_bridge::AndroidSettingsBridge::open(&settings_path)
+        .expect("open");
+    bridge.set_cleanup_opt_in(true).expect("set_cleanup_opt_in");
+    assert!(bridge
+        .add_verbatim_app("com.example.notes")
+        .expect("add_verbatim_app"));
+
+    // 1. Built-in AI package -> ai_assistant, verbatim_locked=true, effective_cleanup=false
+    let ai_json = bridge
+        .evaluate_target_package_json("com.openai.chatgpt")
+        .expect("evaluate ai");
+    assert!(
+        ai_json.contains("\"app_class\":\"ai_assistant\""),
+        "got {ai_json}"
+    );
+    assert!(
+        ai_json.contains("\"normalized_app_id\":\"com.openai.chatgpt\""),
+        "got {ai_json}"
+    );
+    assert!(
+        ai_json.contains("\"is_builtin_ai_app\":true"),
+        "got {ai_json}"
+    );
+    assert!(
+        ai_json.contains("\"matched_custom_verbatim_app\":null"),
+        "got {ai_json}"
+    );
+    assert!(
+        ai_json.contains("\"verbatim_locked\":true"),
+        "got {ai_json}"
+    );
+    assert!(ai_json.contains("\"cleanup_opt_in\":true"), "got {ai_json}");
+    assert!(
+        ai_json.contains("\"effective_cleanup\":false"),
+        "got {ai_json}"
+    );
+    assert!(ai_json.contains("\"verbatim_first\":true"), "got {ai_json}");
+    assert!(
+        ai_json.contains("\"attached_numbers_only\":true"),
+        "got {ai_json}"
+    );
+
+    // 2. Custom verbatim package -> standard, matched_custom_verbatim_app="com.example.notes", effective_cleanup=false
+    let custom_json = bridge
+        .evaluate_target_package_json("com.example.notes")
+        .expect("evaluate custom");
+    assert!(
+        custom_json.contains("\"app_class\":\"standard\""),
+        "got {custom_json}"
+    );
+    assert!(
+        custom_json.contains("\"is_builtin_ai_app\":false"),
+        "got {custom_json}"
+    );
+    assert!(
+        custom_json.contains("\"matched_custom_verbatim_app\":\"com.example.notes\""),
+        "got {custom_json}"
+    );
+    assert!(
+        custom_json.contains("\"verbatim_locked\":true"),
+        "got {custom_json}"
+    );
+    assert!(
+        custom_json.contains("\"effective_cleanup\":false"),
+        "got {custom_json}"
+    );
+
+    // 3. Standard unlocked package -> effective_cleanup=true
+    let std_json = bridge
+        .evaluate_target_package_json("com.example.mail")
+        .expect("evaluate standard");
+    assert!(
+        std_json.contains("\"verbatim_locked\":false"),
+        "got {std_json}"
+    );
+    assert!(
+        std_json.contains("\"effective_cleanup\":true"),
+        "got {std_json}"
+    );
+
+    // 4. Invalid/blank package rejected
+    assert!(bridge.evaluate_target_package_json("   ").is_err());
+    assert!(bridge.evaluate_target_package_json("bad\nid").is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

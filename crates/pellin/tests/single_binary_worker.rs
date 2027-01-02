@@ -5739,3 +5739,162 @@ fn cli_clear_verbatim_apps_preserves_settings_and_is_idempotent() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_check_target_app_reports_policy_honors_settings_and_guards() {
+    let dir = std::env::temp_dir().join(format!(
+        "pellin-cli-check-target-app-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let settings_path = dir.join("settings.json");
+    let settings_str = settings_path.to_string_lossy().to_string();
+
+    // 1. Read-only on missing settings.json (does not create file)
+    let ai_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--check-target-app",
+            "--settings",
+            &settings_str,
+            "--app-id",
+            "chrome.exe",
+            "--window-title",
+            "Claude - Google Chrome",
+            "--cleanup",
+            "true",
+        ])
+        .output()
+        .expect("run --check-target-app for AI window");
+    assert!(
+        ai_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ai_out.stderr)
+    );
+    let ai_json = String::from_utf8_lossy(&ai_out.stdout);
+    assert!(
+        ai_json.contains("\"app_class\":\"ai_assistant\""),
+        "got {ai_json}"
+    );
+    assert!(
+        ai_json.contains("\"normalized_app_id\":\"chrome\""),
+        "got {ai_json}"
+    );
+    assert!(
+        ai_json.contains("\"is_builtin_ai_app\":true"),
+        "got {ai_json}"
+    );
+    assert!(
+        ai_json.contains("\"matched_custom_verbatim_app\":null"),
+        "got {ai_json}"
+    );
+    assert!(
+        ai_json.contains("\"verbatim_locked\":true"),
+        "got {ai_json}"
+    );
+    assert!(ai_json.contains("\"cleanup_opt_in\":true"), "got {ai_json}");
+    assert!(
+        ai_json.contains("\"effective_cleanup\":false"),
+        "got {ai_json}"
+    );
+    assert!(ai_json.contains("\"verbatim_first\":true"), "got {ai_json}");
+    assert!(
+        ai_json.contains("\"attached_numbers_only\":true"),
+        "got {ai_json}"
+    );
+    assert!(!settings_path.exists());
+
+    // 2. Configure cleanup=true + custom verbatim app notepad.exe
+    let update_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--update-settings",
+            "--settings",
+            &settings_str,
+            "--cleanup",
+            "true",
+            "--add-verbatim-app",
+            "notepad.exe",
+        ])
+        .output()
+        .expect("run --update-settings");
+    assert!(update_out.status.success());
+
+    // 3. Custom verbatim app locked even with cleanup_opt_in=true
+    let custom_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--check-target-app",
+            "--settings",
+            &settings_str,
+            "--app-id",
+            "Notepad.exe",
+        ])
+        .output()
+        .expect("run --check-target-app for custom app");
+    assert!(custom_out.status.success());
+    let custom_json = String::from_utf8_lossy(&custom_out.stdout);
+    assert!(
+        custom_json.contains("\"app_class\":\"standard\""),
+        "got {custom_json}"
+    );
+    assert!(
+        custom_json.contains("\"matched_custom_verbatim_app\":\"notepad\""),
+        "got {custom_json}"
+    );
+    assert!(
+        custom_json.contains("\"verbatim_locked\":true"),
+        "got {custom_json}"
+    );
+    assert!(
+        custom_json.contains("\"effective_cleanup\":false"),
+        "got {custom_json}"
+    );
+
+    // 4. Standard unlocked app gets effective_cleanup=true from settings, or false when overridden
+    let std_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--check-target-app",
+            "--settings",
+            &settings_str,
+            "--app-id=thunderbird.exe",
+        ])
+        .output()
+        .expect("run --check-target-app for standard app");
+    assert!(std_out.status.success());
+    let std_json = String::from_utf8_lossy(&std_out.stdout);
+    assert!(
+        std_json.contains("\"verbatim_locked\":false"),
+        "got {std_json}"
+    );
+    assert!(
+        std_json.contains("\"effective_cleanup\":true"),
+        "got {std_json}"
+    );
+
+    // 5. Guards: missing target, duplicate flags, unknown flag, unexpected positional, bad cleanup, directory path
+    let dir_str = dir.to_string_lossy().to_string();
+    for bad_args in [
+        vec!["--check-target-app"],
+        vec!["--check-target-app", "--app-id", "a", "--app-id", "b"],
+        vec!["--check-target-app", "--app-id", "a", "--cleanup", "maybe"],
+        vec!["--check-target-app", "--app-id", "a", "--bogus"],
+        vec!["--check-target-app", "--app-id", "a", "extra"],
+        vec![
+            "--check-target-app",
+            "--app-id",
+            "a",
+            "--settings",
+            &dir_str,
+        ],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --check-target-app");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

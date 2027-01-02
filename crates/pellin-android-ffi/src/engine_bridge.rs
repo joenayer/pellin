@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use pellin_common::take_lifecycle::{read_bounded_json, write_atomic_json, TakeRetentionPolicy};
 use pellin_core::decode::Engine;
 use pellin_core::target_app::{
-    is_verbatim_locked_app, normalize_app_id_token, normalize_verbatim_apps, TargetAppContext,
-    MAX_VERBATIM_APPS,
+    evaluate_target_app_policy, is_verbatim_locked_app, normalize_app_id_token,
+    normalize_verbatim_apps, TargetAppContext, TargetAppPolicyEvaluation, MAX_VERBATIM_APPS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -349,6 +349,42 @@ impl AndroidSettingsBridge {
     pub fn is_verbatim_locked_package(&self, package_name: &str) -> bool {
         let target = TargetAppContext::android_package(package_name);
         is_verbatim_locked_app(&target, &self.settings.verbatim_apps)
+    }
+
+    /// Evaluates ADR-004 + custom verbatim-app cleanup policy for an Android `package_name`.
+    #[must_use]
+    pub fn evaluate_target_package(&self, package_name: &str) -> TargetAppPolicyEvaluation {
+        let target = TargetAppContext::android_package(package_name);
+        evaluate_target_app_policy(
+            &target,
+            &self.settings.verbatim_apps,
+            self.settings.cleanup_opt_in,
+        )
+    }
+
+    /// Evaluates ADR-004 + custom verbatim-app cleanup policy for an Android `package_name`
+    /// and returns a JSON diagnostic payload matching CLI `--check-target-app`.
+    pub fn evaluate_target_package_json(&self, package_name: &str) -> io::Result<String> {
+        if normalize_app_id_token(package_name).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid target package name: {package_name:?}"),
+            ));
+        }
+        let eval = self.evaluate_target_package(package_name);
+        let payload = serde_json::json!({
+            "app_class": eval.app_class.as_str(),
+            "normalized_app_id": eval.normalized_app_id,
+            "is_builtin_ai_app": eval.is_builtin_ai_app,
+            "matched_custom_verbatim_app": eval.matched_custom_verbatim_app,
+            "verbatim_locked": eval.verbatim_locked,
+            "cleanup_opt_in": eval.cleanup_opt_in,
+            "effective_cleanup": eval.effective_cleanup,
+            "verbatim_first": self.settings.verbatim_first(),
+            "attached_numbers_only": self.settings.attached_numbers_only(),
+        });
+        serde_json::to_string(&payload)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
 
     /// Exports the current settings (including enforced ADR-004 flags) as JSON for Android UI.

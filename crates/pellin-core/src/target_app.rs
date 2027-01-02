@@ -51,6 +51,37 @@ pub enum TargetAppClass {
     Standard,
 }
 
+impl TargetAppClass {
+    /// Stable wire/JSON identifier for this classification.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AiAssistant => "ai_assistant",
+            Self::Standard => "standard",
+        }
+    }
+}
+
+/// Diagnostic snapshot explaining why a target application is verbatim-locked or eligible
+/// for optional cleanup under ADR-004 and user-configured custom verbatim apps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetAppPolicyEvaluation {
+    /// Built-in ADR-004 classification (`ai_assistant` vs `standard`).
+    pub app_class: TargetAppClass,
+    /// Canonical lowercase app/package token derived from `ctx.app_id`, if valid.
+    pub normalized_app_id: Option<String>,
+    /// `true` when matched by the built-in ADR-004 AI assistant classifier.
+    pub is_builtin_ai_app: bool,
+    /// Canonical custom verbatim app token that matched `ctx.app_id`, if any.
+    pub matched_custom_verbatim_app: Option<String>,
+    /// `true` when automatic cleanup is blocked (built-in AI app or custom verbatim app).
+    pub verbatim_locked: bool,
+    /// Configured `cleanup_opt_in` preference evaluated against this target.
+    pub cleanup_opt_in: bool,
+    /// Effective cleanup decision (`cleanup_opt_in && !verbatim_locked`).
+    pub effective_cleanup: bool,
+}
+
 const ANDROID_AI_PACKAGES: &[&str] = &[
     "com.openai.chatgpt",
     "com.anthropic.claude",
@@ -168,6 +199,36 @@ pub fn normalize_verbatim_apps(apps: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// Evaluates ADR-004 + custom verbatim-app policy for `ctx` and returns a structured
+/// diagnostic explaining whether cleanup is blocked and why.
+#[must_use]
+pub fn evaluate_target_app_policy(
+    ctx: &TargetAppContext,
+    custom_verbatim_apps: &[String],
+    cleanup_opt_in: bool,
+) -> TargetAppPolicyEvaluation {
+    let app_class = classify_target_app(ctx);
+    let is_builtin_ai_app = app_class == TargetAppClass::AiAssistant;
+    let normalized_app_id = ctx.app_id.as_deref().and_then(normalize_app_id_token);
+    let matched_custom_verbatim_app = normalized_app_id.as_ref().and_then(|app_id| {
+        custom_verbatim_apps
+            .iter()
+            .filter_map(|entry| normalize_app_id_token(entry))
+            .find(|entry| entry == app_id)
+    });
+    let verbatim_locked = is_builtin_ai_app || matched_custom_verbatim_app.is_some();
+    let effective_cleanup = cleanup_opt_in && !verbatim_locked;
+    TargetAppPolicyEvaluation {
+        app_class,
+        normalized_app_id,
+        is_builtin_ai_app,
+        matched_custom_verbatim_app,
+        verbatim_locked,
+        cleanup_opt_in,
+        effective_cleanup,
+    }
 }
 
 /// Returns `true` when `ctx` must receive zero automatic cleanup (verbatim-locked):

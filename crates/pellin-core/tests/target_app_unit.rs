@@ -187,3 +187,50 @@ fn custom_verbatim_apps_lock_cleanup_while_preserving_builtin_ai_invariant() {
             .cleanup_enabled()
     );
 }
+
+#[test]
+fn evaluate_target_app_policy_reports_builtin_ai_custom_verbatim_and_standard_apps() {
+    let custom = vec!["notepad.exe".to_string(), "com.termux".to_string()];
+
+    // 1. Built-in AI app (even with cleanup_opt_in=true) is unconditionally verbatim-locked
+    let ai = TargetAppContext::desktop(Some("chrome.exe"), Some("Claude - Google Chrome"));
+    let ai_eval = pellin_core::target_app::evaluate_target_app_policy(&ai, &custom, true);
+    assert_eq!(
+        ai_eval.app_class,
+        pellin_core::target_app::TargetAppClass::AiAssistant
+    );
+    assert_eq!(ai_eval.app_class.as_str(), "ai_assistant");
+    assert_eq!(ai_eval.normalized_app_id.as_deref(), Some("chrome"));
+    assert!(ai_eval.is_builtin_ai_app);
+    assert_eq!(ai_eval.matched_custom_verbatim_app, None);
+    assert!(ai_eval.verbatim_locked);
+    assert!(ai_eval.cleanup_opt_in);
+    assert!(!ai_eval.effective_cleanup);
+
+    // 2. Custom verbatim app is Standard class but verbatim-locked with matched token
+    let note = TargetAppContext::desktop(Some("C:\\Windows\\Notepad.exe"), Some("Draft"));
+    let note_eval = pellin_core::target_app::evaluate_target_app_policy(&note, &custom, true);
+    assert_eq!(
+        note_eval.app_class,
+        pellin_core::target_app::TargetAppClass::Standard
+    );
+    assert_eq!(note_eval.app_class.as_str(), "standard");
+    assert_eq!(note_eval.normalized_app_id.as_deref(), Some("notepad"));
+    assert!(!note_eval.is_builtin_ai_app);
+    assert_eq!(
+        note_eval.matched_custom_verbatim_app.as_deref(),
+        Some("notepad")
+    );
+    assert!(note_eval.verbatim_locked);
+    assert!(!note_eval.effective_cleanup);
+
+    // 3. Standard non-locked app respects cleanup_opt_in
+    let mail = TargetAppContext::desktop(Some("thunderbird.exe"), Some("Inbox"));
+    let mail_on = pellin_core::target_app::evaluate_target_app_policy(&mail, &custom, true);
+    assert!(!mail_on.verbatim_locked);
+    assert!(mail_on.effective_cleanup);
+
+    let mail_off = pellin_core::target_app::evaluate_target_app_policy(&mail, &custom, false);
+    assert!(!mail_off.verbatim_locked);
+    assert!(!mail_off.effective_cleanup);
+}
