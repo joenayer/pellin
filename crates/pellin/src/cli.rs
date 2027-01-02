@@ -1,6 +1,6 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--clear-takes`, `--show-settings`,
-//! `--update-settings`, `--reset-settings`, `--clear-verbatim-apps`, `--check-target-app`, `--word-stats`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
+//! `--update-settings`, `--reset-settings`, `--clear-verbatim-apps`, `--list-verbatim-apps`, `--check-target-app`, `--word-stats`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
 //! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--enable-all-words`, `--disable-all-words`, `--remove-word`, `--clear-words`,
 //! `--postprocess`).
 
@@ -25,7 +25,8 @@ use pellin_core::postprocess::{
 };
 use pellin_core::snippets::LiveSnippets;
 use pellin_core::target_app::{
-    evaluate_target_app_policy, normalize_app_id_token, TargetAppContext, TargetAppPolicyEvaluation,
+    evaluate_target_app_policy, normalize_app_id_token, TargetAppContext,
+    TargetAppPolicyEvaluation, VerbatimAppsInventory,
 };
 use pellin_ui::sheets::{AsrEngineChoice, SettingsModel};
 
@@ -204,6 +205,23 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --clear-verbatim-apps failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--list-verbatim-apps" => {
+            match parse_single_path_flag(&args[1..], "--settings")
+                .and_then(|settings_path| run_list_verbatim_apps(settings_path.as_deref()))
+                .and_then(|inventory| {
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_verbatim_apps_inventory_json(&inventory)
+                    ))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --list-verbatim-apps failed: {err}");
                     process::exit(1);
                 }
             }
@@ -2679,6 +2697,56 @@ fn format_clear_verbatim_apps_json(removed: &[String], settings: &SettingsModel)
     format!(
         "{{\"removed_apps\":{removed_json},\"removed_count\":{removed_count},\"remaining_count\":{remaining_count},\"settings\":{}}}",
         format_settings_json(settings)
+    )
+}
+
+fn run_list_verbatim_apps(settings_path: Option<&Path>) -> io::Result<VerbatimAppsInventory> {
+    let path = match settings_path {
+        Some(p) => p.to_path_buf(),
+        None => default_settings_path(),
+    };
+    let settings = SettingsModel::load_or_default(&path)?;
+    Ok(settings.verbatim_apps_inventory())
+}
+
+#[must_use]
+fn format_verbatim_apps_inventory_json(inventory: &VerbatimAppsInventory) -> String {
+    let VerbatimAppsInventory {
+        builtin_desktop_app_ids,
+        builtin_android_packages,
+        builtin_title_phrases,
+        builtin_title_exact_segments,
+        custom_verbatim_apps,
+        total_builtin_rules,
+        total_custom_apps,
+        max_custom_apps,
+    } = inventory;
+    let desktop: Vec<String> = builtin_desktop_app_ids
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let android: Vec<String> = builtin_android_packages
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let phrases: Vec<String> = builtin_title_phrases
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let exact: Vec<String> = builtin_title_exact_segments
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    format!(
+        "{{\"builtin_desktop_app_ids\":{},\"builtin_android_packages\":{},\"builtin_title_phrases\":{},\"builtin_title_exact_segments\":{},\"custom_verbatim_apps\":{},\"total_builtin_rules\":{},\"total_custom_apps\":{},\"max_custom_apps\":{}}}",
+        format_json_string_array(&desktop),
+        format_json_string_array(&android),
+        format_json_string_array(&phrases),
+        format_json_string_array(&exact),
+        format_json_string_array(custom_verbatim_apps),
+        total_builtin_rules,
+        total_custom_apps,
+        max_custom_apps
     )
 }
 

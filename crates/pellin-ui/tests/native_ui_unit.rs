@@ -1878,3 +1878,26 @@ fn snippets_model_stats_tracks_enabled_multiline_bytes_and_live_patterns() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_model_verbatim_apps_inventory_reflects_builtin_and_custom_apps() {
+    let mut settings = pellin_ui::sheets::SettingsModel::default();
+    let empty = settings.verbatim_apps_inventory();
+    assert_eq!(empty.total_builtin_rules, 48);
+    assert_eq!(empty.total_custom_apps, 0);
+    assert!(empty.custom_verbatim_apps.is_empty());
+    assert_eq!(
+        empty.max_custom_apps,
+        pellin_core::target_app::MAX_VERBATIM_APPS
+    );
+
+    assert!(settings.add_verbatim_app("Obsidian.exe"));
+    assert!(settings.add_verbatim_app("com.termux"));
+    let populated = settings.verbatim_apps_inventory();
+    assert_eq!(populated.total_builtin_rules, 48);
+    assert_eq!(populated.total_custom_apps, 2);
+    assert_eq!(
+        populated.custom_verbatim_apps,
+        vec!["obsidian", "com.termux"]
+    );
+}

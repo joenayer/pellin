@@ -2405,3 +2405,46 @@ fn android_take_bridge_trace_postprocess_json_matches_stages_and_policy_parity()
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_settings_bridge_verbatim_apps_inventory_json_matches_schema_order() {
+    let dir = temp_dir("android_verbatim_apps_inventory");
+    let settings_path = dir.join("settings.json");
+    let mut bridge = pellin_android_ffi::engine_bridge::AndroidSettingsBridge::open(&settings_path)
+        .expect("load_or_default");
+
+    let empty = bridge.verbatim_apps_inventory();
+    assert_eq!(empty.total_builtin_rules, 48);
+    assert_eq!(empty.total_custom_apps, 0);
+    assert!(!settings_path.exists());
+
+    assert!(bridge
+        .add_verbatim_app("Obsidian.exe")
+        .expect("add obsidian"));
+    assert!(bridge.add_verbatim_app("com.termux").expect("add termux"));
+    let json = bridge
+        .verbatim_apps_inventory_json()
+        .expect("verbatim_apps_inventory_json");
+
+    // Verify exact 8-key schema order
+    let expected_keys = [
+        "\"builtin_desktop_app_ids\":[",
+        "\"builtin_android_packages\":[",
+        "\"builtin_title_phrases\":[",
+        "\"builtin_title_exact_segments\":[",
+        "\"custom_verbatim_apps\":[\"obsidian\",\"com.termux\"]",
+        "\"total_builtin_rules\":48",
+        "\"total_custom_apps\":2",
+        "\"max_custom_apps\":256}",
+    ];
+    let mut last_pos = 0usize;
+    for key in expected_keys {
+        let pos = json
+            .find(key)
+            .unwrap_or_else(|| panic!("missing key {key} in {json}"));
+        assert!(pos >= last_pos, "key {key} out of order in {json}");
+        last_pos = pos + key.len();
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

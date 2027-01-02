@@ -14,7 +14,8 @@ use pellin_common::take_lifecycle::{read_bounded_json, write_atomic_json, TakeRe
 use pellin_core::decode::Engine;
 use pellin_core::target_app::{
     evaluate_target_app_policy, is_verbatim_locked_app, normalize_app_id_token,
-    normalize_verbatim_apps, TargetAppContext, TargetAppPolicyEvaluation, MAX_VERBATIM_APPS,
+    normalize_verbatim_apps, verbatim_apps_inventory, TargetAppContext, TargetAppPolicyEvaluation,
+    VerbatimAppsInventory, MAX_VERBATIM_APPS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -384,6 +385,53 @@ impl AndroidSettingsBridge {
             "attached_numbers_only": self.settings.attached_numbers_only(),
         });
         serde_json::to_string(&payload)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
+    /// Returns the complete read-only inventory of built-in ADR-004 verbatim rules
+    /// and user-configured custom verbatim-locked apps for Android UI display.
+    #[must_use]
+    pub fn verbatim_apps_inventory(&self) -> VerbatimAppsInventory {
+        verbatim_apps_inventory(&self.settings.verbatim_apps)
+    }
+
+    /// Exports the complete read-only inventory of built-in ADR-004 verbatim rules
+    /// and user-configured custom verbatim-locked apps as JSON matching CLI `--list-verbatim-apps`.
+    pub fn verbatim_apps_inventory_json(&self) -> io::Result<String> {
+        #[derive(Serialize)]
+        struct VerbatimAppsInventoryJson {
+            builtin_desktop_app_ids: Vec<&'static str>,
+            builtin_android_packages: Vec<&'static str>,
+            builtin_title_phrases: Vec<&'static str>,
+            builtin_title_exact_segments: Vec<&'static str>,
+            custom_verbatim_apps: Vec<String>,
+            total_builtin_rules: usize,
+            total_custom_apps: usize,
+            max_custom_apps: usize,
+        }
+
+        let VerbatimAppsInventory {
+            builtin_desktop_app_ids,
+            builtin_android_packages,
+            builtin_title_phrases,
+            builtin_title_exact_segments,
+            custom_verbatim_apps,
+            total_builtin_rules,
+            total_custom_apps,
+            max_custom_apps,
+        } = self.verbatim_apps_inventory();
+
+        let dto = VerbatimAppsInventoryJson {
+            builtin_desktop_app_ids,
+            builtin_android_packages,
+            builtin_title_phrases,
+            builtin_title_exact_segments,
+            custom_verbatim_apps,
+            total_builtin_rules,
+            total_custom_apps,
+            max_custom_apps,
+        };
+        serde_json::to_string(&dto)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
 
