@@ -1901,3 +1901,26 @@ fn settings_model_verbatim_apps_inventory_reflects_builtin_and_custom_apps() {
         vec!["obsidian", "com.termux"]
     );
 }
+
+#[test]
+fn settings_model_export_and_import_verbatim_apps_txt_updates_in_place() {
+    let mut settings = pellin_ui::sheets::SettingsModel::default();
+    assert_eq!(settings.export_verbatim_apps_txt(), "");
+
+    let first = settings.import_verbatim_apps_txt("# Apps\nObsidian.exe\ncom.termux\n");
+    assert_eq!(first.added, 2);
+    assert_eq!(first.total_custom_apps, 2);
+    assert_eq!(
+        settings.export_verbatim_apps_txt(),
+        "obsidian\ncom.termux\n"
+    );
+
+    let second = settings.import_verbatim_apps_txt("obsidian\nnotion.app\n");
+    assert_eq!(second.added, 1);
+    assert_eq!(second.skipped_duplicates, 1);
+    assert_eq!(second.total_custom_apps, 3);
+    assert_eq!(
+        settings.export_verbatim_apps_txt(),
+        "obsidian\ncom.termux\nnotion\n"
+    );
+}

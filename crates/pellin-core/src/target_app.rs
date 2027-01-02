@@ -181,6 +181,26 @@ pub const MAX_VERBATIM_APPS: usize = 256;
 /// Maximum UTF-8 byte length of a single custom verbatim-locked app token.
 pub const MAX_APP_ID_TOKEN_BYTES: usize = 128;
 
+/// Maximum byte size accepted when importing a plain-text custom verbatim-apps list (64 KiB).
+pub const MAX_VERBATIM_APPS_IMPORT_BYTES: u64 = 64 * 1024;
+
+/// Summary counts produced when importing a plain-text custom verbatim-apps list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerbatimAppsImportReport {
+    /// Number of newly added unique custom verbatim-locked app tokens.
+    pub added: usize,
+    /// Number of valid lines skipped because they already existed or repeated in the import.
+    pub skipped_duplicates: usize,
+    /// Number of non-empty, non-comment lines rejected by [`normalize_app_id_token`].
+    pub skipped_invalid: usize,
+    /// Number of new valid tokens skipped because [`MAX_VERBATIM_APPS`] was reached.
+    pub skipped_over_cap: usize,
+    /// Total count of custom verbatim-locked apps after the import.
+    pub total_custom_apps: usize,
+    /// Maximum number of custom verbatim-locked app tokens permitted (`MAX_VERBATIM_APPS`).
+    pub max_custom_apps: usize,
+}
+
 /// Normalizes an application identifier (Windows `.exe` path, Linux `app_id`/`.desktop`,
 /// macOS `.app`, or Android `packageName`) into a canonical lowercase token.
 ///
@@ -247,6 +267,72 @@ pub fn verbatim_apps_inventory(custom_verbatim_apps: &[String]) -> VerbatimAppsI
         total_custom_apps,
         max_custom_apps: MAX_VERBATIM_APPS,
     }
+}
+
+/// Exports normalized user-configured custom verbatim-locked apps as plain text
+/// (one canonical token per line with a trailing newline, or empty when none exist).
+#[must_use]
+pub fn export_verbatim_apps_txt(custom_verbatim_apps: &[String]) -> String {
+    let normalized = normalize_verbatim_apps(custom_verbatim_apps);
+    if normalized.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for token in normalized {
+        out.push_str(&token);
+        out.push('\n');
+    }
+    out
+}
+
+/// Imports a plain-text custom verbatim-apps list (one app ID/path per line; blank
+/// lines and `#` comment lines are ignored; optional leading UTF-8 BOM is stripped)
+/// into `existing`, returning the merged bounded list and structured import counts.
+#[must_use]
+pub fn import_verbatim_apps_txt(
+    existing: &[String],
+    raw_txt: &str,
+) -> (Vec<String>, VerbatimAppsImportReport) {
+    let mut merged = normalize_verbatim_apps(existing);
+    let mut added = 0usize;
+    let mut skipped_duplicates = 0usize;
+    let mut skipped_invalid = 0usize;
+    let mut skipped_over_cap = 0usize;
+
+    let body = raw_txt.strip_prefix('\u{feff}').unwrap_or(raw_txt);
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some(token) = normalize_app_id_token(trimmed) else {
+            skipped_invalid += 1;
+            continue;
+        };
+        if merged.contains(&token) {
+            skipped_duplicates += 1;
+            continue;
+        }
+        if merged.len() >= MAX_VERBATIM_APPS {
+            skipped_over_cap += 1;
+            continue;
+        }
+        merged.push(token);
+        added += 1;
+    }
+
+    let total_custom_apps = merged.len();
+    (
+        merged,
+        VerbatimAppsImportReport {
+            added,
+            skipped_duplicates,
+            skipped_invalid,
+            skipped_over_cap,
+            total_custom_apps,
+            max_custom_apps: MAX_VERBATIM_APPS,
+        },
+    )
 }
 
 /// Evaluates ADR-004 + custom verbatim-app policy for `ctx` and returns a structured

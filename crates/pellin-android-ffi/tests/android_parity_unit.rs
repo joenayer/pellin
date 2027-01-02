@@ -2448,3 +2448,51 @@ fn android_settings_bridge_verbatim_apps_inventory_json_matches_schema_order() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_settings_bridge_export_and_import_verbatim_apps_txt_json_parity() {
+    let dir = temp_dir("android_verbatim_apps_io");
+    let settings_path = dir.join("settings.json");
+    let mut bridge = pellin_android_ffi::engine_bridge::AndroidSettingsBridge::open(&settings_path)
+        .expect("open");
+
+    // Empty export & no-op import must not create settings file
+    assert_eq!(bridge.export_verbatim_apps_txt(), "");
+    let noop_json = bridge
+        .import_verbatim_apps_txt_json("# comment only\n\n")
+        .expect("noop import json");
+    assert_eq!(
+        noop_json,
+        "{\"added\":0,\"skipped_duplicates\":0,\"skipped_invalid\":0,\"skipped_over_cap\":0,\"total_custom_apps\":0,\"max_custom_apps\":256}"
+    );
+    assert!(!settings_path.exists());
+
+    // Populated import persists atomically and returns exact 6-key JSON
+    let json = bridge
+        .import_verbatim_apps_txt_json("Obsidian.exe\ncom.termux\nobsidian\nbad\x07app\n")
+        .expect("import json");
+    assert_eq!(
+        json,
+        "{\"added\":2,\"skipped_duplicates\":1,\"skipped_invalid\":1,\"skipped_over_cap\":0,\"total_custom_apps\":2,\"max_custom_apps\":256}"
+    );
+    assert!(settings_path.exists());
+    assert_eq!(bridge.export_verbatim_apps_txt(), "obsidian\ncom.termux\n");
+
+    // Reopen from disk confirms persistence
+    let reopened = pellin_android_ffi::engine_bridge::AndroidSettingsBridge::open(&settings_path)
+        .expect("reopen");
+    assert_eq!(
+        reopened.export_verbatim_apps_txt(),
+        "obsidian\ncom.termux\n"
+    );
+
+    // Oversized (>64 KiB) raw_txt is rejected with InvalidInput
+    let oversized =
+        "a".repeat((pellin_core::target_app::MAX_VERBATIM_APPS_IMPORT_BYTES as usize) + 1);
+    let err = bridge
+        .import_verbatim_apps_txt(&oversized)
+        .expect_err("oversized import must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -19,8 +19,9 @@ use pellin_core::snippets::{
     CompiledSnippets, LiveSnippets, SnippetEntry, SnippetStats, SnippetStore,
 };
 use pellin_core::target_app::{
-    evaluate_target_app_policy, is_verbatim_locked_app, normalize_app_id_token,
-    normalize_verbatim_apps, verbatim_apps_inventory, TargetAppContext, TargetAppPolicyEvaluation,
+    evaluate_target_app_policy, export_verbatim_apps_txt, import_verbatim_apps_txt,
+    is_verbatim_locked_app, normalize_app_id_token, normalize_verbatim_apps,
+    verbatim_apps_inventory, TargetAppContext, TargetAppPolicyEvaluation, VerbatimAppsImportReport,
     VerbatimAppsInventory, MAX_VERBATIM_APPS,
 };
 use serde::{Deserialize, Serialize};
@@ -921,6 +922,20 @@ impl SettingsModel {
     #[must_use]
     pub fn verbatim_apps_inventory(&self) -> VerbatimAppsInventory {
         verbatim_apps_inventory(&self.verbatim_apps)
+    }
+
+    /// Exports user-configured custom verbatim-locked apps as plain text (one per line).
+    #[must_use]
+    pub fn export_verbatim_apps_txt(&self) -> String {
+        export_verbatim_apps_txt(&self.verbatim_apps)
+    }
+
+    /// Imports user-configured custom verbatim-locked apps from plain text into this
+    /// settings model in place, returning structured import counts.
+    pub fn import_verbatim_apps_txt(&mut self, raw_txt: &str) -> VerbatimAppsImportReport {
+        let (merged, report) = import_verbatim_apps_txt(&self.verbatim_apps, raw_txt);
+        self.verbatim_apps = merged;
+        report
     }
 
     /// Returns whether optional cleanup should run for `target` (ADR-004 + custom verbatim apps).
