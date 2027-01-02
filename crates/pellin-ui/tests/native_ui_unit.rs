@@ -1710,3 +1710,51 @@ fn settings_model_reset_to_defaults_restores_all_fields_and_is_idempotent() {
     // Repeated reset is an idempotent no-op
     assert!(!settings.reset_to_defaults());
 }
+
+#[test]
+fn settings_model_clear_verbatim_apps_preserves_other_settings_and_builtin_ai_lock() {
+    let mut settings = pellin_ui::sheets::SettingsModel::default();
+    // Already empty -> idempotent no-op
+    assert!(settings.clear_verbatim_apps().is_empty());
+
+    // Configure non-default settings + custom verbatim apps
+    settings.shortcut_key = "Alt+Space".to_string();
+    settings.hands_free_chord = "Alt+Shift+Space".to_string();
+    settings.set_engine(pellin_ui::sheets::AsrEngineChoice::CohereTranscribe2Nano);
+    settings.set_cleanup_opt_in(true);
+    let custom_retention = pellin_common::take_lifecycle::TakeRetentionPolicy {
+        max_delivered: 11,
+        max_failed: 4,
+        max_total_wav_bytes: Some(98_765),
+    };
+    settings.set_retention(custom_retention);
+    assert!(settings.add_verbatim_app("notepad.exe"));
+    assert!(settings.add_verbatim_app("obsidian.exe"));
+
+    let notepad =
+        pellin_core::target_app::TargetAppContext::desktop(Some("notepad.exe"), Some("Notes"));
+    let claude =
+        pellin_core::target_app::TargetAppContext::desktop(Some("claude.exe"), Some("Claude"));
+    assert!(settings.is_verbatim_locked(&notepad));
+    assert!(settings.is_verbatim_locked(&claude));
+
+    // Clear removes custom apps in order while preserving all other settings & ADR-004 AI lock
+    let removed = settings.clear_verbatim_apps();
+    assert_eq!(removed, vec!["notepad", "obsidian"]);
+    assert!(settings.verbatim_apps.is_empty());
+    assert_eq!(settings.shortcut_key, "Alt+Space");
+    assert_eq!(settings.hands_free_chord, "Alt+Shift+Space");
+    assert_eq!(
+        settings.engine,
+        pellin_ui::sheets::AsrEngineChoice::CohereTranscribe2Nano
+    );
+    assert!(settings.cleanup_opt_in);
+    assert_eq!(settings.retention, custom_retention);
+    assert!(settings.verbatim_first());
+    assert!(settings.attached_numbers_only());
+    assert!(!settings.is_verbatim_locked(&notepad));
+    assert!(settings.is_verbatim_locked(&claude));
+
+    // Repeated clear is an idempotent no-op
+    assert!(settings.clear_verbatim_apps().is_empty());
+}

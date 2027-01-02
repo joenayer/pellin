@@ -1,6 +1,6 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--clear-takes`, `--show-settings`,
-//! `--update-settings`, `--reset-settings`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
+//! `--update-settings`, `--reset-settings`, `--clear-verbatim-apps`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
 //! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--enable-all-words`, `--disable-all-words`, `--remove-word`, `--clear-words`,
 //! `--postprocess`).
 
@@ -182,6 +182,23 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --reset-settings failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--clear-verbatim-apps" => {
+            match parse_single_path_flag(&args[1..], "--settings")
+                .and_then(|settings_path| run_clear_verbatim_apps(settings_path.as_deref()))
+                .and_then(|(removed, settings)| {
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_clear_verbatim_apps_json(&removed, &settings)
+                    ))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --clear-verbatim-apps failed: {err}");
                     process::exit(1);
                 }
             }
@@ -2579,6 +2596,39 @@ fn run_reset_settings(settings_path: Option<&Path>) -> io::Result<(bool, Setting
 fn format_reset_settings_json(reset: bool, settings: &SettingsModel) -> String {
     format!(
         "{{\"reset\":{reset},\"settings\":{}}}",
+        format_settings_json(settings)
+    )
+}
+
+fn run_clear_verbatim_apps(
+    settings_path: Option<&Path>,
+) -> io::Result<(Vec<String>, SettingsModel)> {
+    let path = settings_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_settings_path);
+    let mut settings = SettingsModel::load_or_default(&path)?;
+    let removed = settings.clear_verbatim_apps();
+    if !removed.is_empty() {
+        settings.save_atomic(&path)?;
+    }
+    Ok((removed, settings))
+}
+
+fn format_clear_verbatim_apps_json(removed: &[String], settings: &SettingsModel) -> String {
+    let mut removed_json = String::from("[");
+    for (idx, app) in removed.iter().enumerate() {
+        if idx > 0 {
+            removed_json.push(',');
+        }
+        removed_json.push('"');
+        removed_json.push_str(&escape_json(app));
+        removed_json.push('"');
+    }
+    removed_json.push(']');
+    let removed_count = removed.len();
+    let remaining_count = settings.verbatim_apps.len();
+    format!(
+        "{{\"removed_apps\":{removed_json},\"removed_count\":{removed_count},\"remaining_count\":{remaining_count},\"settings\":{}}}",
         format_settings_json(settings)
     )
 }

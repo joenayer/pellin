@@ -5574,3 +5574,168 @@ fn cli_reset_settings_parity_noop_and_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_clear_verbatim_apps_preserves_settings_and_is_idempotent() {
+    let dir = std::env::temp_dir().join(format!(
+        "pellin-cli-clear-verbatim-apps-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let settings_path = dir.join("settings.json");
+    let settings_str = settings_path.to_string_lossy().to_string();
+
+    // 1. Missing file is an idempotent no-op and does not create settings.json
+    let missing_out = std::process::Command::new(pellin_bin())
+        .args(["--clear-verbatim-apps", "--settings", &settings_str])
+        .output()
+        .expect("run --clear-verbatim-apps on missing file");
+    assert!(
+        missing_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&missing_out.stderr)
+    );
+    let missing_json = String::from_utf8_lossy(&missing_out.stdout);
+    assert!(
+        missing_json.contains("\"removed_apps\":[]"),
+        "got {missing_json}"
+    );
+    assert!(
+        missing_json.contains("\"removed_count\":0"),
+        "got {missing_json}"
+    );
+    assert!(
+        missing_json.contains("\"remaining_count\":0"),
+        "got {missing_json}"
+    );
+    assert!(!settings_path.exists());
+
+    // 2. Customize non-verbatim settings + add two custom verbatim apps
+    let update_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--update-settings",
+            "--settings",
+            &settings_str,
+            "--engine",
+            "cohere-2-nano",
+            "--cleanup",
+            "true",
+            "--max-delivered",
+            "15",
+            "--max-failed",
+            "6",
+            "--max-wav-bytes",
+            "65432",
+            "--add-verbatim-app",
+            "notepad.exe",
+            "--add-verbatim-app",
+            "obsidian.exe",
+        ])
+        .output()
+        .expect("run --update-settings");
+    assert!(
+        update_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&update_out.stderr)
+    );
+
+    // 3. Clear custom verbatim apps while preserving all other settings & ADR-004 invariants
+    let clear_out = std::process::Command::new(pellin_bin())
+        .args(["--clear-verbatim-apps", "--settings", &settings_str])
+        .output()
+        .expect("run --clear-verbatim-apps");
+    assert!(
+        clear_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&clear_out.stderr)
+    );
+    let clear_json = String::from_utf8_lossy(&clear_out.stdout);
+    assert!(
+        clear_json.contains("\"removed_apps\":[\"notepad\",\"obsidian\"]"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"removed_count\":2"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"remaining_count\":0"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"shortcut_key\":\"Ctrl+Windows\""),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"hands_free_chord\":\"Ctrl+Windows+Space\""),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"engine\":\"cohere-2-nano\""),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"cleanup_opt_in\":true"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"max_delivered\":15"),
+        "got {clear_json}"
+    );
+    assert!(clear_json.contains("\"max_failed\":6"), "got {clear_json}");
+    assert!(
+        clear_json.contains("\"max_total_wav_bytes\":65432"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"verbatim_first\":true"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"attached_numbers_only\":true"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"verbatim_apps\":[]"),
+        "got {clear_json}"
+    );
+
+    // 4. Repeat clear is an idempotent no-op preserving exact disk bytes
+    let raw_before = std::fs::read(&settings_path).expect("read settings.json");
+    let noop_out = std::process::Command::new(pellin_bin())
+        .args(["--clear-verbatim-apps", "--settings", &settings_str])
+        .output()
+        .expect("run noop --clear-verbatim-apps");
+    assert!(noop_out.status.success());
+    let noop_json = String::from_utf8_lossy(&noop_out.stdout);
+    assert!(noop_json.contains("\"removed_count\":0"), "got {noop_json}");
+    let raw_after = std::fs::read(&settings_path).expect("re-read settings.json");
+    assert_eq!(raw_before, raw_after);
+
+    // 5. Guards: duplicate --settings, unknown flag, unexpected positional, directory path
+    let dir_str = dir.to_string_lossy().to_string();
+    for bad_args in [
+        vec![
+            "--clear-verbatim-apps",
+            "--settings",
+            &settings_str,
+            "--settings",
+            &settings_str,
+        ],
+        vec!["--clear-verbatim-apps", "--bogus"],
+        vec!["--clear-verbatim-apps", "extra"],
+        vec!["--clear-verbatim-apps", "--settings", &dir_str],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --clear-verbatim-apps");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -868,6 +868,13 @@ impl SettingsModel {
         self.verbatim_apps.len() < before
     }
 
+    /// Removes all custom verbatim-locked application identifiers while preserving all
+    /// other settings and built-in ADR-004 AI app locks. Returns the removed identifiers
+    /// in their original order (empty when already empty).
+    pub fn clear_verbatim_apps(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.verbatim_apps)
+    }
+
     /// Resets all settings to factory defaults (restoring ADR-004 invariants, default
     /// shortcuts, Parakeet TDT v2, `cleanup_opt_in = false`, default retention, and an
     /// empty `verbatim_apps` list). Returns `true` if any setting changed, or `false`
