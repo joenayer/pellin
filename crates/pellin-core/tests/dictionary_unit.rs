@@ -701,3 +701,73 @@ fn batch_approve_and_reject_all_staged_preserve_active_entries_and_order() {
     assert!(store.entries().iter().any(|e| e.id == active_id));
     assert!(store.reject_all_staged().is_empty());
 }
+
+#[test]
+fn set_all_active_enabled_respects_staged_sovereignty_preserves_order_and_is_idempotent() {
+    let mut store = DictionaryStore::new();
+    // Empty store is a no-op
+    assert!(store.set_all_active_enabled(false).is_empty());
+    assert!(store.set_all_active_enabled(true).is_empty());
+
+    let a1 = store.stage_candidate(
+        vec!["kuber netes".to_string()],
+        "Kubernetes".to_string(),
+        EntrySource::Manual,
+    );
+    let a2 = store.stage_candidate(
+        vec!["post gres".to_string()],
+        "PostgreSQL".to_string(),
+        EntrySource::Manual,
+    );
+    let a3 = store.stage_candidate(
+        vec!["type script".to_string()],
+        "TypeScript".to_string(),
+        EntrySource::Manual,
+    );
+    let staged_id = store.stage_candidate(
+        vec!["kube ctl".to_string()],
+        "kubectl".to_string(),
+        EntrySource::Suggested,
+    );
+    assert!(store.approve(&a1));
+    assert!(store.approve(&a2));
+    assert!(store.approve(&a3));
+    assert!(store.set_enabled(&a2, false));
+
+    // Disable all active -> only a1 and a3 changed in entry order; staged entry stays untouched
+    let disabled = store.set_all_active_enabled(false);
+    assert_eq!(disabled, vec![a1.clone(), a3.clone()]);
+    assert!(store
+        .entries()
+        .iter()
+        .filter(|e| e.status == EntryStatus::Active)
+        .all(|e| !e.enabled));
+    let staged = store
+        .entries()
+        .iter()
+        .find(|e| e.id == staged_id)
+        .expect("staged entry present");
+    assert_eq!(staged.status, EntryStatus::Staged);
+    assert!(staged.enabled);
+
+    // Repeated disable is an idempotent no-op
+    assert!(store.set_all_active_enabled(false).is_empty());
+
+    // Enable all active -> a1, a2, a3 enabled in order; staged entry still Staged
+    let enabled = store.set_all_active_enabled(true);
+    assert_eq!(enabled, vec![a1, a2, a3]);
+    assert!(store
+        .entries()
+        .iter()
+        .filter(|e| e.status == EntryStatus::Active)
+        .all(|e| e.enabled));
+    let staged_after = store
+        .entries()
+        .iter()
+        .find(|e| e.id == staged_id)
+        .expect("staged entry still present");
+    assert_eq!(staged_after.status, EntryStatus::Staged);
+
+    // Repeated enable is an idempotent no-op
+    assert!(store.set_all_active_enabled(true).is_empty());
+}

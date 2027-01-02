@@ -170,6 +170,27 @@ impl AndroidDictionaryBridge {
         self.commit_active_change(next)
     }
 
+    /// Enables or disables every `Active` entry in a single atomic transaction
+    /// (pre-compile -> atomic save -> live swap), leaving all `Staged` entries untouched
+    /// (ADR-003) and skipping disk writes when no entry changed, returning a JSON summary.
+    pub fn set_all_active_enabled_json(&mut self, enabled: bool) -> io::Result<String> {
+        let mut next = self.store.clone();
+        let updated_ids = next.set_all_active_enabled(enabled);
+        if !updated_ids.is_empty() {
+            self.commit_active_change(next)?;
+        }
+        let payload = serde_json::json!({
+            "updated_ids": updated_ids,
+            "updated_count": updated_ids.len(),
+            "enabled": enabled,
+            "active_count": self.active_count(),
+            "staged_count": self.staged_count(),
+            "active_rules": self.active_rule_count(),
+        });
+        serde_json::to_string(&payload)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
     /// Removes any `Active` or `Staged` entry by ID, validates compilation, persists
     /// atomically, and hot-reloads `LiveDictionary`.
     pub fn remove_entry(&mut self, id: &str) -> io::Result<()> {

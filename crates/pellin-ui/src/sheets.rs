@@ -420,6 +420,18 @@ impl MyWordsModel {
         self.commit_active_change(next)
     }
 
+    /// Enables or disables every `Active` entry in a single atomic transaction
+    /// (pre-compile -> atomic save -> live swap), leaving all `Staged` entries untouched
+    /// (ADR-003) and skipping disk writes and recompilation when no entry changed.
+    pub fn set_all_active_enabled(&mut self, enabled: bool) -> io::Result<Vec<String>> {
+        let mut next = self.store.clone();
+        let updated_ids = next.set_all_active_enabled(enabled);
+        if !updated_ids.is_empty() {
+            self.commit_active_change(next)?;
+        }
+        Ok(updated_ids)
+    }
+
     /// Removes an entry by ID, validates compilation, persists atomically, and hot-reloads.
     pub fn remove_entry(&mut self, id: &str) -> io::Result<()> {
         let mut next = self.store.clone();
