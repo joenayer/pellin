@@ -1521,3 +1521,98 @@ fn android_take_bridge_clear_takes_json_parity_and_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_snippets_bridge_set_all_enabled_json_parity_and_noop_guard() {
+    let dir = temp_dir("android_snippets_batch_toggle");
+    let snip_path = dir.join("snippets.json");
+    let mut bridge = pellin_android_ffi::snippets_bridge::AndroidSnippetsBridge::open(&snip_path)
+        .expect("open snippets bridge");
+
+    // Empty store no-op returns zero counts and does not create snippets.json
+    let empty_json = bridge.set_all_enabled_json(false).expect("empty disable");
+    assert!(
+        empty_json.contains("\"updated_ids\":[]"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"updated_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(empty_json.contains("\"enabled\":false"), "got {empty_json}");
+    assert!(empty_json.contains("\"total_count\":0"), "got {empty_json}");
+    assert!(
+        empty_json.contains("\"active_patterns\":0"),
+        "got {empty_json}"
+    );
+    assert!(!snip_path.exists());
+
+    let id1 = bridge
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add 1");
+    let id2 = bridge.add_snippet("sign off", "Best, Joel").expect("add 2");
+    bridge.set_enabled(&id2, false).expect("disable 2");
+    assert_eq!(bridge.active_pattern_count(), 1);
+
+    // Disable all -> only id1 changed
+    let disable_json = bridge.set_all_enabled_json(false).expect("disable all");
+    assert!(
+        disable_json.contains(&format!("\"updated_ids\":[\"{id1}\"]")),
+        "got {disable_json}"
+    );
+    assert!(
+        disable_json.contains("\"updated_count\":1"),
+        "got {disable_json}"
+    );
+    assert!(
+        disable_json.contains("\"enabled\":false"),
+        "got {disable_json}"
+    );
+    assert!(
+        disable_json.contains("\"total_count\":2"),
+        "got {disable_json}"
+    );
+    assert!(
+        disable_json.contains("\"active_patterns\":0"),
+        "got {disable_json}"
+    );
+    assert_eq!(bridge.apply_text("my calendly"), "my calendly");
+
+    // Enable all -> both id1 and id2 enabled
+    let enable_json = bridge.set_all_enabled_json(true).expect("enable all");
+    assert!(
+        enable_json.contains(&format!("\"updated_ids\":[\"{id1}\",\"{id2}\"]")),
+        "got {enable_json}"
+    );
+    assert!(
+        enable_json.contains("\"updated_count\":2"),
+        "got {enable_json}"
+    );
+    assert!(
+        enable_json.contains("\"enabled\":true"),
+        "got {enable_json}"
+    );
+    assert!(
+        enable_json.contains("\"total_count\":2"),
+        "got {enable_json}"
+    );
+    assert!(
+        enable_json.contains("\"active_patterns\":2"),
+        "got {enable_json}"
+    );
+    assert_eq!(
+        bridge.apply_text("my calendly / sign off"),
+        "https://cal.com/joel / Best, Joel"
+    );
+
+    // Repeated enable-all is a no-op
+    let noop_json = bridge.set_all_enabled_json(true).expect("noop enable");
+    assert!(noop_json.contains("\"updated_ids\":[]"), "got {noop_json}");
+    assert!(noop_json.contains("\"updated_count\":0"), "got {noop_json}");
+    assert!(
+        noop_json.contains("\"active_patterns\":2"),
+        "got {noop_json}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

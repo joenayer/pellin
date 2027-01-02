@@ -386,3 +386,36 @@ fn search_snippets_filters_by_query_unicode_enabled_and_limit() {
     assert_eq!(limited.len(), 1);
     assert_eq!(limited[0].id, e1.id);
 }
+
+#[test]
+fn set_all_enabled_toggles_only_changed_entries_and_is_idempotent() {
+    let mut store = SnippetStore::new();
+    // Empty store is a no-op
+    assert!(store.set_all_enabled(false).is_empty());
+    assert!(store.set_all_enabled(true).is_empty());
+
+    let e1 = store
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add e1");
+    let e2 = store.add_snippet("sign off", "Best, Joel").expect("add e2");
+    let e3 = store
+        .add_snippet("support email", "help@example.com")
+        .expect("add e3");
+    assert!(store.set_enabled(&e2.id, false));
+
+    // Disabling all only returns the two currently enabled entries in entry order
+    let disabled = store.set_all_enabled(false);
+    assert_eq!(disabled, vec![e1.id.clone(), e3.id.clone()]);
+    assert!(store.entries().iter().all(|e| !e.enabled));
+
+    // Second disable-all is a pure idempotent no-op
+    assert!(store.set_all_enabled(false).is_empty());
+
+    // Enabling all returns all three entries in entry order
+    let enabled = store.set_all_enabled(true);
+    assert_eq!(enabled, vec![e1.id.clone(), e2.id.clone(), e3.id.clone()]);
+    assert!(store.entries().iter().all(|e| e.enabled));
+
+    // Second enable-all is a pure idempotent no-op
+    assert!(store.set_all_enabled(true).is_empty());
+}

@@ -1407,3 +1407,62 @@ fn past_dictations_model_clear_takes_refreshes_rows_and_preserves_protected_take
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn snippets_model_set_all_enabled_hot_reloads_and_skips_noop_writes() {
+    let dir = unique_temp_dir("snippets_model_batch_toggle");
+    let snip_path = dir.join("snippets.json");
+    let live = std::sync::Arc::new(pellin_core::snippets::LiveSnippets::empty());
+    let mut model = pellin_ui::sheets::SnippetsModel::load_or_new(&snip_path, live.clone())
+        .expect("load empty model");
+
+    // Empty store no-op must not create a file on disk
+    assert!(model
+        .set_all_enabled(false)
+        .expect("empty disable")
+        .is_empty());
+    assert!(model
+        .set_all_enabled(true)
+        .expect("empty enable")
+        .is_empty());
+    assert!(!snip_path.exists());
+
+    let e1 = model
+        .add_snippet("my calendly", "https://cal.com/joel")
+        .expect("add e1");
+    let e2 = model
+        .add_snippet_with_enabled("sign off", "Best, Joel", false)
+        .expect("add e2");
+    assert_eq!(model.active_pattern_count(), 1);
+    assert_eq!(live.apply("book my calendly"), "book https://cal.com/joel");
+
+    // Disable all -> only e1 changed, live matcher immediately drops to 0 patterns
+    let disabled = model.set_all_enabled(false).expect("disable all");
+    assert_eq!(disabled, vec![e1.id.clone()]);
+    assert_eq!(model.active_pattern_count(), 0);
+    assert_eq!(live.apply("book my calendly"), "book my calendly");
+
+    // Repeated disable-all is a no-op
+    assert!(model
+        .set_all_enabled(false)
+        .expect("noop disable")
+        .is_empty());
+
+    // Enable all -> both e1 and e2 enabled in order, live matcher immediately expands both
+    let enabled = model.set_all_enabled(true).expect("enable all");
+    assert_eq!(enabled, vec![e1.id.clone(), e2.id.clone()]);
+    assert_eq!(model.active_pattern_count(), 2);
+    assert_eq!(
+        live.apply("my calendly and sign off"),
+        "https://cal.com/joel and Best, Joel"
+    );
+
+    // Persisted cleanly on reload
+    let reloaded =
+        pellin_ui::sheets::SnippetsModel::load_or_new(&snip_path, live.clone()).expect("reload");
+    assert_eq!(reloaded.entries().len(), 2);
+    assert!(reloaded.entries().iter().all(|e| e.enabled));
+    assert_eq!(reloaded.active_pattern_count(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

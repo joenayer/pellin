@@ -1,9 +1,10 @@
 //! Offline voice snippets CLI subcommands for Pellin (Phase 3 / v0.4.0 Slice 33).
 //!
 //! Provides `--list-snippets`, `--search-snippets`, `--add-snippet`, `--update-snippet`,
-//! `--enable-snippet`, `--disable-snippet`, `--remove-snippet`, `--import-snippets`, and
-//! `--export-snippets` backed by `pellin-ui::sheets::SnippetsModel` (transactional compile ->
-//! atomic save -> swap) and `pellin-core::snippets::SnippetStore` (symlink/size/validation guards).
+//! `--enable-snippet`, `--disable-snippet`, `--enable-all-snippets`, `--disable-all-snippets`,
+//! `--remove-snippet`, `--import-snippets`, and `--export-snippets` backed by
+//! `pellin-ui::sheets::SnippetsModel` (transactional compile -> atomic save -> swap) and
+//! `pellin-core::snippets::SnippetStore` (symlink/size/validation guards).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -128,6 +129,34 @@ pub(crate) fn try_handle_snippet_command(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --disable-snippet failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        Some("--enable-all-snippets") => {
+            match parse_single_path_flag(&args[1..], "--snippets")
+                .and_then(|path| run_set_all_snippets_enabled(path.as_deref(), true))
+                .and_then(|report| {
+                    write_stdout(&format!("{}\n", format_batch_toggle_snippets_json(&report)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --enable-all-snippets failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        Some("--disable-all-snippets") => {
+            match parse_single_path_flag(&args[1..], "--snippets")
+                .and_then(|path| run_set_all_snippets_enabled(path.as_deref(), false))
+                .and_then(|report| {
+                    write_stdout(&format!("{}\n", format_batch_toggle_snippets_json(&report)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --disable-all-snippets failed: {err}");
                     process::exit(1);
                 }
             }
@@ -391,6 +420,31 @@ fn run_set_snippet_enabled(id: &str, snippets_path: &Path, enabled: bool) -> io:
     Ok(model.active_pattern_count())
 }
 
+struct BatchToggleSnippetsReport {
+    updated_ids: Vec<String>,
+    enabled: bool,
+    total_count: usize,
+    active_patterns: usize,
+}
+
+fn run_set_all_snippets_enabled(
+    snippets_path: Option<&Path>,
+    enabled: bool,
+) -> io::Result<BatchToggleSnippetsReport> {
+    let path = snippets_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_snippets_path);
+    let live = Arc::new(LiveSnippets::empty());
+    let mut model = SnippetsModel::load_or_new(&path, live)?;
+    let updated_ids = model.set_all_enabled(enabled)?;
+    Ok(BatchToggleSnippetsReport {
+        updated_ids,
+        enabled,
+        total_count: model.entries().len(),
+        active_patterns: model.active_pattern_count(),
+    })
+}
+
 fn run_remove_snippet(id: &str, snippets_path: &Path) -> io::Result<usize> {
     let live = Arc::new(LiveSnippets::empty());
     let mut model = SnippetsModel::load_or_new(snippets_path, live)?;
@@ -428,6 +482,22 @@ fn format_snippet_id_action_json(key: &str, id: &str, active_patterns: usize) ->
     format!(
         "{{\"{key}\":\"{}\",\"active_patterns\":{active_patterns}}}",
         escape_json(id)
+    )
+}
+
+fn format_batch_toggle_snippets_json(report: &BatchToggleSnippetsReport) -> String {
+    let ids: Vec<String> = report
+        .updated_ids
+        .iter()
+        .map(|id| format!("\"{}\"", escape_json(id)))
+        .collect();
+    format!(
+        "{{\"updated_ids\":[{}],\"updated_count\":{},\"enabled\":{},\"total_count\":{},\"active_patterns\":{}}}",
+        ids.join(","),
+        report.updated_ids.len(),
+        report.enabled,
+        report.total_count,
+        report.active_patterns
     )
 }
 

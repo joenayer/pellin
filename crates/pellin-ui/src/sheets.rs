@@ -629,6 +629,17 @@ impl SnippetsModel {
         self.commit_change(next)
     }
 
+    /// Enables or disables all stored snippets in a single transactional commit,
+    /// skipping disk writes and matcher recompilation when no snippet changed.
+    pub fn set_all_enabled(&mut self, enabled: bool) -> io::Result<Vec<String>> {
+        let mut next = self.store.clone();
+        let updated_ids = next.set_all_enabled(enabled);
+        if !updated_ids.is_empty() {
+            self.commit_change(next)?;
+        }
+        Ok(updated_ids)
+    }
+
     /// Removes a snippet by ID, persists atomically, and hot-reloads `LiveSnippets`.
     pub fn remove_snippet(&mut self, id: &str) -> io::Result<()> {
         let mut next = self.store.clone();
