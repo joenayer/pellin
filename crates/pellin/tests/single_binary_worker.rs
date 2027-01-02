@@ -5417,3 +5417,160 @@ fn cli_clear_words_parity_filters_and_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_reset_settings_parity_noop_and_guards() {
+    let dir = unique_temp_dir("cli_reset_settings");
+    let settings_path = dir.join("settings.json");
+    let settings_str = settings_path.to_string_lossy().to_string();
+
+    // 1. Missing settings file no-op returns reset=false without creating settings.json
+    let empty_out = std::process::Command::new(pellin_bin())
+        .args(["--reset-settings", "--settings", &settings_str])
+        .output()
+        .expect("run empty --reset-settings");
+    assert!(
+        empty_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&empty_out.stderr)
+    );
+    let empty_json = String::from_utf8_lossy(&empty_out.stdout);
+    assert!(empty_json.contains("\"reset\":false"), "got {empty_json}");
+    assert!(
+        empty_json.contains("\"engine\":\"parakeet-v2\""),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"cleanup_opt_in\":false"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"verbatim_first\":true"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"attached_numbers_only\":true"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"verbatim_apps\":[]"),
+        "got {empty_json}"
+    );
+    assert!(!settings_path.exists());
+
+    // 2. Customize settings via --update-settings
+    let update_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--update-settings",
+            "--settings",
+            &settings_str,
+            "--engine",
+            "cohere-2-nano",
+            "--cleanup",
+            "true",
+            "--max-delivered",
+            "11",
+            "--max-failed",
+            "4",
+            "--max-wav-bytes",
+            "99999",
+            "--add-verbatim-app",
+            "notepad.exe",
+        ])
+        .output()
+        .expect("run --update-settings");
+    assert!(
+        update_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&update_out.stderr)
+    );
+    assert!(settings_path.exists());
+
+    // 3. --reset-settings restores factory defaults atomically and returns reset=true
+    let reset_out = std::process::Command::new(pellin_bin())
+        .args(["--reset-settings", &format!("--settings={settings_str}")])
+        .output()
+        .expect("run --reset-settings");
+    assert!(
+        reset_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&reset_out.stderr)
+    );
+    let reset_json = String::from_utf8_lossy(&reset_out.stdout);
+    assert!(reset_json.contains("\"reset\":true"), "got {reset_json}");
+    assert!(
+        reset_json.contains("\"engine\":\"parakeet-v2\""),
+        "got {reset_json}"
+    );
+    assert!(
+        reset_json.contains("\"cleanup_opt_in\":false"),
+        "got {reset_json}"
+    );
+    assert!(
+        reset_json.contains("\"verbatim_first\":true"),
+        "got {reset_json}"
+    );
+    assert!(
+        reset_json.contains("\"attached_numbers_only\":true"),
+        "got {reset_json}"
+    );
+    assert!(
+        reset_json.contains("\"max_delivered\":50"),
+        "got {reset_json}"
+    );
+    assert!(reset_json.contains("\"max_failed\":20"), "got {reset_json}");
+    assert!(
+        reset_json.contains("\"max_total_wav_bytes\":268435456"),
+        "got {reset_json}"
+    );
+    assert!(
+        reset_json.contains("\"shortcut_key\":\"Ctrl+Windows\""),
+        "got {reset_json}"
+    );
+    assert!(
+        reset_json.contains("\"hands_free_chord\":\"Ctrl+Windows+Space\""),
+        "got {reset_json}"
+    );
+    assert!(
+        reset_json.contains("\"verbatim_apps\":[]"),
+        "got {reset_json}"
+    );
+
+    // 4. Repeated --reset-settings is an idempotent no-op preserving exact disk bytes
+    let raw_before = std::fs::read(&settings_path).expect("read settings.json");
+    let noop_out = std::process::Command::new(pellin_bin())
+        .args(["--reset-settings", "--settings", &settings_str])
+        .output()
+        .expect("run noop --reset-settings");
+    assert!(noop_out.status.success());
+    let noop_json = String::from_utf8_lossy(&noop_out.stdout);
+    assert!(noop_json.contains("\"reset\":false"), "got {noop_json}");
+    let raw_after = std::fs::read(&settings_path).expect("re-read settings.json");
+    assert_eq!(raw_before, raw_after);
+
+    // 5. Guards: duplicate --settings, unknown flag, unexpected positional, directory path
+    let dir_str = dir.to_string_lossy().to_string();
+    for bad_args in [
+        vec![
+            "--reset-settings",
+            "--settings",
+            &settings_str,
+            "--settings",
+            &settings_str,
+        ],
+        vec!["--reset-settings", "--bogus"],
+        vec!["--reset-settings", "extra"],
+        vec!["--reset-settings", "--settings", &dir_str],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --reset-settings");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

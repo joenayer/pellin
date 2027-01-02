@@ -327,6 +327,38 @@ impl AndroidSettingsBridge {
         serde_json::to_string(&dto)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
+
+    /// Resets all Android settings to factory defaults atomically, skipping disk writes
+    /// when already at defaults. Returns `Ok(true)` if any setting changed, or `Ok(false)`
+    /// on an idempotent no-op.
+    pub fn reset_to_defaults(&mut self) -> io::Result<bool> {
+        let defaults = AndroidSettings::default();
+        if self.settings == defaults {
+            return Ok(false);
+        }
+        write_atomic_json(&self.path, &defaults)?;
+        self.settings = defaults;
+        Ok(true)
+    }
+
+    /// Resets all Android settings to factory defaults (skipping disk writes on no-op)
+    /// and returns a JSON payload containing `reset` and the resulting `settings` snapshot.
+    pub fn reset_to_defaults_json(&mut self) -> io::Result<String> {
+        let reset = self.reset_to_defaults()?;
+        let payload = serde_json::json!({
+            "reset": reset,
+            "settings": AndroidSettingsExport {
+                engine: self.settings.engine,
+                cleanup_opt_in: self.settings.cleanup_opt_in,
+                retention: self.settings.retention,
+                verbatim_first: self.settings.verbatim_first(),
+                attached_numbers_only: self.settings.attached_numbers_only(),
+                verbatim_apps: self.settings.verbatim_apps.clone(),
+            },
+        });
+        serde_json::to_string(&payload)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
 }
 
 /// On-disk model pack status row exported to Pellin Android's `Settings` screen.

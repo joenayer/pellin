@@ -1881,3 +1881,105 @@ fn android_dictionary_bridge_clear_entries_json_parity_and_noop_guard() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_settings_bridge_reset_to_defaults_json_parity_and_noop_guard() {
+    let dir = temp_dir("android_settings_reset_defaults");
+    let settings_path = dir.join("settings.json");
+    let mut bridge = pellin_android_ffi::engine_bridge::AndroidSettingsBridge::open(&settings_path)
+        .expect("open settings bridge");
+
+    // Missing/default settings no-op must return reset=false and NOT create settings.json
+    let empty_json = bridge
+        .reset_to_defaults_json()
+        .expect("empty reset_to_defaults_json");
+    assert!(empty_json.contains("\"reset\":false"), "got {empty_json}");
+    assert!(
+        empty_json.contains("\"engine\":\"parakeet-v2\""),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"cleanup_opt_in\":false"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"verbatim_first\":true"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"attached_numbers_only\":true"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"verbatim_apps\":[]"),
+        "got {empty_json}"
+    );
+    assert!(!settings_path.exists());
+
+    // Mutate settings
+    bridge
+        .set_engine(pellin_android_ffi::engine_bridge::AndroidEngineChoice::CohereTranscribe2Nano)
+        .expect("set engine");
+    bridge.set_cleanup_opt_in(true).expect("set cleanup");
+    bridge
+        .set_retention(pellin_common::take_lifecycle::TakeRetentionPolicy {
+            max_delivered: 9,
+            max_failed: 2,
+            max_total_wav_bytes: Some(50_000),
+        })
+        .expect("set retention");
+    assert!(bridge
+        .add_verbatim_app("com.example.terminal")
+        .expect("add verbatim app"));
+    assert!(settings_path.exists());
+
+    // Reset restores factory defaults atomically and returns reset=true
+    let reset_json = bridge
+        .reset_to_defaults_json()
+        .expect("reset_to_defaults_json");
+    assert!(reset_json.contains("\"reset\":true"), "got {reset_json}");
+    assert!(
+        reset_json.contains("\"engine\":\"parakeet-v2\""),
+        "got {reset_json}"
+    );
+    assert!(
+        reset_json.contains("\"cleanup_opt_in\":false"),
+        "got {reset_json}"
+    );
+    assert!(
+        reset_json.contains("\"verbatim_first\":true"),
+        "got {reset_json}"
+    );
+    assert!(
+        reset_json.contains("\"attached_numbers_only\":true"),
+        "got {reset_json}"
+    );
+    assert!(
+        reset_json.contains("\"max_delivered\":50"),
+        "got {reset_json}"
+    );
+    assert!(reset_json.contains("\"max_failed\":20"), "got {reset_json}");
+    assert!(
+        reset_json.contains("\"max_total_wav_bytes\":268435456"),
+        "got {reset_json}"
+    );
+    assert!(
+        reset_json.contains("\"verbatim_apps\":[]"),
+        "got {reset_json}"
+    );
+    assert_eq!(
+        *bridge.settings(),
+        pellin_android_ffi::engine_bridge::AndroidSettings::default()
+    );
+
+    // Repeated reset is an idempotent no-op preserving exact disk bytes
+    let raw_before = std::fs::read(&settings_path).expect("read settings.json");
+    let noop_json = bridge
+        .reset_to_defaults_json()
+        .expect("noop reset_to_defaults_json");
+    assert!(noop_json.contains("\"reset\":false"), "got {noop_json}");
+    let raw_after = std::fs::read(&settings_path).expect("re-read settings.json");
+    assert_eq!(raw_before, raw_after);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

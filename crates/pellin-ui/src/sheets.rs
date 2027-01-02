@@ -868,6 +868,19 @@ impl SettingsModel {
         self.verbatim_apps.len() < before
     }
 
+    /// Resets all settings to factory defaults (restoring ADR-004 invariants, default
+    /// shortcuts, Parakeet TDT v2, `cleanup_opt_in = false`, default retention, and an
+    /// empty `verbatim_apps` list). Returns `true` if any setting changed, or `false`
+    /// if already at defaults.
+    pub fn reset_to_defaults(&mut self) -> bool {
+        let defaults = Self::default();
+        if *self == defaults {
+            return false;
+        }
+        *self = defaults;
+        true
+    }
+
     /// Returns `true` when `target` is verbatim-locked (built-in AI assistant or user-configured).
     #[must_use]
     pub fn is_verbatim_locked(&self, target: &TargetAppContext) -> bool {
