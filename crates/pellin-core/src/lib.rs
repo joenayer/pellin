@@ -10,6 +10,7 @@
 pub mod chunk;
 pub mod cleanup;
 pub mod decode;
+pub mod diagnostics;
 pub mod dictionary;
 pub mod formatting;
 pub mod guard;

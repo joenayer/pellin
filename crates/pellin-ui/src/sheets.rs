@@ -11,6 +11,10 @@ use pellin_common::take_lifecycle::{
     TakeStorageStats, TakeStore,
 };
 use pellin_core::decode::{list_engine_availability, Engine, EngineAvailability};
+use pellin_core::diagnostics::{
+    build_workspace_diagnostics, TakeDiagnosticsSummary, WorkspaceDiagnostics,
+    WorkspaceDiagnosticsInput,
+};
 use pellin_core::dictionary::{
     CompiledDictionary, DictionaryEntry, DictionaryStats, DictionaryStore, EntrySource,
     EntryStatus, LiveDictionary,
@@ -1018,4 +1022,37 @@ impl SettingsModel {
         self.verbatim_first = true;
         self.attached_numbers_only = true;
     }
+}
+
+/// Computes a read-only unified [`WorkspaceDiagnostics`] snapshot across engine
+/// availability, ADR-004 settings, personal dictionary, snippets, and past dictations.
+#[must_use]
+pub fn workspace_diagnostics(
+    models_dir: &Path,
+    settings: &SettingsModel,
+    dictionary: &MyWordsModel,
+    snippets: &SnippetsModel,
+    takes: &PastDictationsModel,
+) -> WorkspaceDiagnostics {
+    let engines = SettingsModel::engine_availability(models_dir);
+    let verbatim_apps = settings.verbatim_apps_inventory();
+    let dict_stats = dictionary.stats();
+    let snip_stats = snippets.stats();
+    let take_stats = takes.storage_stats();
+    build_workspace_diagnostics(&WorkspaceDiagnosticsInput {
+        selected_engine: settings.engine.to_core_engine(),
+        engines: &engines,
+        cleanup_opt_in: settings.cleanup_opt_in,
+        verbatim_first: settings.verbatim_first(),
+        attached_numbers_only: settings.attached_numbers_only(),
+        verbatim_apps: &verbatim_apps,
+        dictionary: &dict_stats,
+        snippets: &snip_stats,
+        takes: TakeDiagnosticsSummary {
+            total_takes: take_stats.total_takes,
+            orphaned_takes: take_stats.orphaned_takes,
+            failed_takes: take_stats.failed_takes,
+            total_take_bytes: take_stats.total_bytes(),
+        },
+    })
 }

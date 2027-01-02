@@ -1924,3 +1924,60 @@ fn settings_model_export_and_import_verbatim_apps_txt_updates_in_place() {
         "obsidian\ncom.termux\nnotion\n"
     );
 }
+
+#[test]
+fn workspace_diagnostics_aggregates_settings_dictionary_snippets_takes_and_engines() {
+    let dir = unique_temp_dir("ui_workspace_diagnostics");
+    let models_dir = dir.join("models");
+    let dict_path = dir.join("dictionary.json");
+    let snip_path = dir.join("snippets.json");
+
+    let mut settings = pellin_ui::sheets::SettingsModel::default();
+    assert!(settings.add_verbatim_app("Obsidian.exe"));
+
+    let live_dict = std::sync::Arc::new(
+        pellin_core::dictionary::LiveDictionary::try_new(
+            &pellin_core::dictionary::DictionaryStore::new(),
+        )
+        .expect("empty live dict"),
+    );
+    let mut dict =
+        pellin_ui::sheets::MyWordsModel::load_or_new(&dict_path, std::sync::Arc::clone(&live_dict))
+            .expect("load dict");
+    let word_id = dict
+        .stage_candidate("pell in", "Pellin", false, true)
+        .expect("stage word");
+    dict.approve_staged(&word_id).expect("approve word");
+
+    let live_snips = std::sync::Arc::new(
+        pellin_core::snippets::LiveSnippets::try_new(&pellin_core::snippets::SnippetStore::new())
+            .expect("empty live snips"),
+    );
+    let mut snips = pellin_ui::sheets::SnippetsModel::load_or_new(
+        &snip_path,
+        std::sync::Arc::clone(&live_snips),
+    )
+    .expect("load snips");
+    snips
+        .add_snippet("my repo", "https://github.com/joenayer/pellin")
+        .expect("add snippet");
+
+    let takes = pellin_ui::sheets::PastDictationsModel::default();
+    let diag =
+        pellin_ui::sheets::workspace_diagnostics(&models_dir, &settings, &dict, &snips, &takes);
+    assert!(!diag.ready_to_dictate);
+    assert_eq!(diag.selected_engine, "parakeet-v2");
+    assert_eq!(diag.total_engines, 3);
+    assert_eq!(diag.installed_engines, 0);
+    assert!(diag.verbatim_first);
+    assert!(diag.attached_numbers_only);
+    assert_eq!(diag.builtin_verbatim_rules, 48);
+    assert_eq!(diag.custom_verbatim_apps, 1);
+    assert_eq!(diag.total_word_entries, 1);
+    assert_eq!(diag.active_word_rules, 1);
+    assert_eq!(diag.total_snippets, 1);
+    assert_eq!(diag.active_snippet_patterns, 1);
+    assert_eq!(diag.total_takes, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

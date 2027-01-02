@@ -2496,3 +2496,44 @@ fn android_settings_bridge_export_and_import_verbatim_apps_txt_json_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_take_bridge_workspace_diagnostics_json_matches_schema_order() {
+    let dir = temp_dir("android_workspace_diagnostics");
+    let models_dir = dir.join("models");
+    let takes_dir = dir.join("takes");
+    let settings_path = dir.join("settings.json");
+    let dict_path = dir.join("dictionary.json");
+    let snip_path = dir.join("snippets.json");
+
+    let takes =
+        pellin_android_ffi::take_bridge::AndroidTakeBridge::open(&takes_dir).expect("open takes");
+    let mut settings =
+        pellin_android_ffi::engine_bridge::AndroidSettingsBridge::open(&settings_path)
+            .expect("open settings");
+    let mut dict = pellin_android_ffi::dictionary_bridge::AndroidDictionaryBridge::open(&dict_path)
+        .expect("open dict");
+    let mut snips = pellin_android_ffi::snippets_bridge::AndroidSnippetsBridge::open(&snip_path)
+        .expect("open snips");
+
+    assert!(settings
+        .add_verbatim_app("md.obsidian")
+        .expect("add verbatim app"));
+    let word_id = dict
+        .stage_candidate("pell in", "Pellin")
+        .expect("stage word");
+    dict.approve_staged(&word_id).expect("approve word");
+    snips
+        .add_snippet("my repo", "https://github.com/joenayer/pellin")
+        .expect("add snippet");
+
+    let json = takes
+        .workspace_diagnostics_json(&models_dir, &settings, &dict, &snips)
+        .expect("workspace_diagnostics_json");
+    assert_eq!(
+        json,
+        "{\"ready_to_dictate\":false,\"selected_engine\":\"parakeet-v2\",\"selected_engine_installed\":false,\"installed_engines\":0,\"total_engines\":3,\"cleanup_opt_in\":false,\"verbatim_first\":true,\"attached_numbers_only\":true,\"builtin_verbatim_rules\":48,\"custom_verbatim_apps\":1,\"total_word_entries\":1,\"active_word_rules\":1,\"staged_word_suggestions\":0,\"total_snippets\":1,\"active_snippet_patterns\":1,\"total_takes\":0,\"orphaned_takes\":0,\"failed_takes\":0,\"total_take_bytes\":0}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

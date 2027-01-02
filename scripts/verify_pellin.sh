@@ -187,8 +187,12 @@ for path, tok in [
     ('crates/pellin-android-ffi/src/engine_bridge.rs', 'export_verbatim_apps_txt'),
     ('crates/pellin/src/cli.rs', '--import-verbatim-apps'),
     ('crates/pellin/src/cli.rs', '--export-verbatim-apps'),
+    ('crates/pellin-core/src/diagnostics.rs', 'WorkspaceDiagnostics'),
+    ('crates/pellin-ui/src/sheets.rs', 'pub fn workspace_diagnostics('),
+    ('crates/pellin-android-ffi/src/take_bridge.rs', 'workspace_diagnostics_json'),
+    ('crates/pellin/src/cli.rs', '--doctor'),
 ]:
-    assert tok in open(path, encoding='utf-8').read(), f'Missing Slice 32-55 parity token {tok} in {path}'
+    assert tok in open(path, encoding='utf-8').read(), f'Missing Slice 32-56 parity token {tok} in {path}'
 PY
 
 echo "ALL PELLIN GATES PASSED."

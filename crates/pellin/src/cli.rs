@@ -2,7 +2,7 @@
 //! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--clear-takes`, `--show-settings`,
 //! `--update-settings`, `--reset-settings`, `--clear-verbatim-apps`, `--list-verbatim-apps`, `--export-verbatim-apps`, `--import-verbatim-apps`, `--check-target-app`, `--word-stats`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
 //! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--enable-all-words`, `--disable-all-words`, `--remove-word`, `--clear-words`,
-//! `--postprocess`).
+//! `--postprocess`, `--trace-postprocess`, `--doctor`).
 
 use std::env;
 use std::fs;
@@ -15,6 +15,10 @@ use pellin_common::take_lifecycle::{
     TakeRetentionPolicy, TakeStatus, TakeStorageStats, TakeStore,
 };
 use pellin_core::decode::list_engine_availability;
+use pellin_core::diagnostics::{
+    build_workspace_diagnostics, TakeDiagnosticsSummary, WorkspaceDiagnostics,
+    WorkspaceDiagnosticsInput,
+};
 use pellin_core::dictionary::{
     CompiledDictionary, DictionaryEntry, DictionaryStats, DictionaryStore, EditSuggestion,
     EntrySource, EntryStatus, LiveDictionary, MAX_DICTIONARY_BYTES,
@@ -46,6 +50,20 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
             if let Err(err) = write_stdout(&format!("{}\n", format_engines_json(&models_dir))) {
                 eprintln!("pellin --list-engines failed: {err}");
                 process::exit(1);
+            }
+            true
+        }
+        "--doctor" => {
+            match parse_doctor_cli_args(&args[1..])
+                .and_then(|doctor_args| run_doctor(&doctor_args))
+                .and_then(|diag| {
+                    write_stdout(&format!("{}\n", format_workspace_diagnostics_json(&diag)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --doctor failed: {err}");
+                    process::exit(1);
+                }
             }
             true
         }
@@ -2863,6 +2881,157 @@ fn format_import_verbatim_apps_json(report: &VerbatimAppsImportReport) -> String
     } = report;
     format!(
         "{{\"added\":{added},\"skipped_duplicates\":{skipped_duplicates},\"skipped_invalid\":{skipped_invalid},\"skipped_over_cap\":{skipped_over_cap},\"total_custom_apps\":{total_custom_apps},\"max_custom_apps\":{max_custom_apps}}}"
+    )
+}
+
+struct DoctorCliArgs {
+    models_dir: Option<PathBuf>,
+    settings_path: Option<PathBuf>,
+    dictionary_path: Option<PathBuf>,
+    snippets_path: Option<PathBuf>,
+    takes_dir: Option<PathBuf>,
+}
+
+fn parse_doctor_cli_args(args: &[String]) -> io::Result<DoctorCliArgs> {
+    let mut parsed = DoctorCliArgs {
+        models_dir: None,
+        settings_path: None,
+        dictionary_path: None,
+        snippets_path: None,
+        takes_dir: None,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--models-dir" {
+            let val = next_flag_path(args, i, "--models-dir", "directory")?;
+            assign_unique_path(&mut parsed.models_dir, "--models-dir", val, "directory")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--models-dir=") {
+            assign_unique_path(&mut parsed.models_dir, "--models-dir", val, "directory")?;
+            i += 1;
+        } else if arg == "--settings" {
+            let val = next_flag_path(args, i, "--settings", "file")?;
+            assign_unique_path(&mut parsed.settings_path, "--settings", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--settings=") {
+            assign_unique_path(&mut parsed.settings_path, "--settings", val, "file")?;
+            i += 1;
+        } else if arg == "--dictionary" {
+            let val = next_flag_path(args, i, "--dictionary", "file")?;
+            assign_unique_path(&mut parsed.dictionary_path, "--dictionary", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--dictionary=") {
+            assign_unique_path(&mut parsed.dictionary_path, "--dictionary", val, "file")?;
+            i += 1;
+        } else if arg == "--snippets" {
+            let val = next_flag_path(args, i, "--snippets", "file")?;
+            assign_unique_path(&mut parsed.snippets_path, "--snippets", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--snippets=") {
+            assign_unique_path(&mut parsed.snippets_path, "--snippets", val, "file")?;
+            i += 1;
+        } else if arg == "--takes-dir" {
+            let val = next_flag_path(args, i, "--takes-dir", "directory")?;
+            assign_unique_path(&mut parsed.takes_dir, "--takes-dir", val, "directory")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--takes-dir=") {
+            assign_unique_path(&mut parsed.takes_dir, "--takes-dir", val, "directory")?;
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        }
+    }
+    Ok(parsed)
+}
+
+fn run_doctor(args: &DoctorCliArgs) -> io::Result<WorkspaceDiagnostics> {
+    let models_dir = match args.models_dir.as_deref() {
+        Some(p) => p.to_path_buf(),
+        None => resolve_models_dir(&[]),
+    };
+    let settings_path = match args.settings_path.as_deref() {
+        Some(p) => p.to_path_buf(),
+        None => default_settings_path(),
+    };
+    let dict_path = match args.dictionary_path.as_deref() {
+        Some(p) => p.to_path_buf(),
+        None => default_dictionary_path(),
+    };
+    let snippets_path = match args.snippets_path.as_deref() {
+        Some(p) => p.to_path_buf(),
+        None => crate::cli_snippets::default_snippets_path(),
+    };
+    let takes_dir = match args.takes_dir.as_deref() {
+        Some(p) => p.to_path_buf(),
+        None => default_takes_dir(),
+    };
+
+    let engines = list_engine_availability(&models_dir);
+    let settings = SettingsModel::load_or_default(&settings_path)?;
+    let verbatim_apps = settings.verbatim_apps_inventory();
+    let dict_store = match DictionaryStore::load_json(&dict_path) {
+        Ok(store) => store,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DictionaryStore::new(),
+        Err(err) => return Err(err),
+    };
+    let dict_stats = dict_store.stats();
+    let snip_store = match pellin_core::snippets::SnippetStore::load_json(&snippets_path) {
+        Ok(store) => store,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            pellin_core::snippets::SnippetStore::new()
+        }
+        Err(err) => return Err(err),
+    };
+    let snip_stats = snip_store.stats();
+    let take_stats = run_take_stats(&takes_dir)?;
+
+    Ok(build_workspace_diagnostics(&WorkspaceDiagnosticsInput {
+        selected_engine: settings.engine.to_core_engine(),
+        engines: &engines,
+        cleanup_opt_in: settings.cleanup_opt_in,
+        verbatim_first: settings.verbatim_first(),
+        attached_numbers_only: settings.attached_numbers_only(),
+        verbatim_apps: &verbatim_apps,
+        dictionary: &dict_stats,
+        snippets: &snip_stats,
+        takes: TakeDiagnosticsSummary {
+            total_takes: take_stats.total_takes,
+            orphaned_takes: take_stats.orphaned_takes,
+            failed_takes: take_stats.failed_takes,
+            total_take_bytes: take_stats.total_bytes(),
+        },
+    }))
+}
+
+#[must_use]
+fn format_workspace_diagnostics_json(diag: &WorkspaceDiagnostics) -> String {
+    let WorkspaceDiagnostics {
+        ready_to_dictate,
+        selected_engine,
+        selected_engine_installed,
+        installed_engines,
+        total_engines,
+        cleanup_opt_in,
+        verbatim_first,
+        attached_numbers_only,
+        builtin_verbatim_rules,
+        custom_verbatim_apps,
+        total_word_entries,
+        active_word_rules,
+        staged_word_suggestions,
+        total_snippets,
+        active_snippet_patterns,
+        total_takes,
+        orphaned_takes,
+        failed_takes,
+        total_take_bytes,
+    } = diag;
+    format!(
+        "{{\"ready_to_dictate\":{ready_to_dictate},\"selected_engine\":\"{selected_engine}\",\"selected_engine_installed\":{selected_engine_installed},\"installed_engines\":{installed_engines},\"total_engines\":{total_engines},\"cleanup_opt_in\":{cleanup_opt_in},\"verbatim_first\":{verbatim_first},\"attached_numbers_only\":{attached_numbers_only},\"builtin_verbatim_rules\":{builtin_verbatim_rules},\"custom_verbatim_apps\":{custom_verbatim_apps},\"total_word_entries\":{total_word_entries},\"active_word_rules\":{active_word_rules},\"staged_word_suggestions\":{staged_word_suggestions},\"total_snippets\":{total_snippets},\"active_snippet_patterns\":{active_snippet_patterns},\"total_takes\":{total_takes},\"orphaned_takes\":{orphaned_takes},\"failed_takes\":{failed_takes},\"total_take_bytes\":{total_take_bytes}}}"
     )
 }
 

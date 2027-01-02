@@ -311,3 +311,114 @@ fn verbatim_apps_export_and_import_txt_round_trips_and_enforces_cap() {
     assert_eq!(cap_report.total_custom_apps, 256);
     assert_eq!(cap_report.max_custom_apps, 256);
 }
+
+#[test]
+fn workspace_diagnostics_reports_readiness_and_store_counts() {
+    use pellin_core::decode::{Engine, EngineAvailability};
+    use pellin_core::diagnostics::{
+        build_workspace_diagnostics, TakeDiagnosticsSummary, WorkspaceDiagnosticsInput,
+    };
+    use pellin_core::dictionary::DictionaryStats;
+    use pellin_core::snippets::SnippetStats;
+
+    let inv = pellin_core::target_app::verbatim_apps_inventory(&["Obsidian.exe".to_string()]);
+    let dict = DictionaryStats {
+        total_entries: 3,
+        active_entries: 2,
+        staged_entries: 1,
+        active_enabled_entries: 2,
+        active_disabled_entries: 0,
+        active_rules: 2,
+        manual_entries: 2,
+        imported_entries: 0,
+        suggested_entries: 1,
+    };
+    let snips = SnippetStats {
+        total_snippets: 2,
+        enabled_snippets: 1,
+        disabled_snippets: 1,
+        active_patterns: 1,
+        multiline_snippets: 0,
+        total_expansion_bytes: 12,
+    };
+    let takes = TakeDiagnosticsSummary {
+        total_takes: 4,
+        orphaned_takes: 1,
+        failed_takes: 1,
+        total_take_bytes: 8192,
+    };
+
+    let missing_engines = vec![
+        EngineAvailability {
+            engine: Engine::ParakeetV2,
+            dir: std::path::PathBuf::new(),
+            installed: false,
+            missing_files: vec!["encoder-model.int8.onnx"],
+        },
+        EngineAvailability {
+            engine: Engine::CohereTranscribe2Nano,
+            dir: std::path::PathBuf::new(),
+            installed: false,
+            missing_files: vec!["encoder-model.int8.onnx"],
+        },
+    ];
+    let not_ready = build_workspace_diagnostics(&WorkspaceDiagnosticsInput {
+        selected_engine: Engine::ParakeetV2,
+        engines: &missing_engines,
+        cleanup_opt_in: false,
+        verbatim_first: true,
+        attached_numbers_only: true,
+        verbatim_apps: &inv,
+        dictionary: &dict,
+        snippets: &snips,
+        takes,
+    });
+    assert!(!not_ready.ready_to_dictate);
+    assert_eq!(not_ready.selected_engine, "parakeet-v2");
+    assert!(!not_ready.selected_engine_installed);
+    assert_eq!(not_ready.installed_engines, 0);
+    assert_eq!(not_ready.total_engines, 2);
+    assert_eq!(not_ready.builtin_verbatim_rules, 48);
+    assert_eq!(not_ready.custom_verbatim_apps, 1);
+    assert_eq!(not_ready.total_word_entries, 3);
+    assert_eq!(not_ready.active_word_rules, 2);
+    assert_eq!(not_ready.staged_word_suggestions, 1);
+    assert_eq!(not_ready.total_snippets, 2);
+    assert_eq!(not_ready.active_snippet_patterns, 1);
+    assert_eq!(not_ready.total_takes, 4);
+    assert_eq!(not_ready.orphaned_takes, 1);
+    assert_eq!(not_ready.failed_takes, 1);
+    assert_eq!(not_ready.total_take_bytes, 8192);
+
+    let ready_engines = vec![
+        EngineAvailability {
+            engine: Engine::ParakeetV2,
+            dir: std::path::PathBuf::new(),
+            installed: true,
+            missing_files: vec![],
+        },
+        EngineAvailability {
+            engine: Engine::CohereTranscribe2Nano,
+            dir: std::path::PathBuf::new(),
+            installed: false,
+            missing_files: vec!["encoder-model.int8.onnx"],
+        },
+    ];
+    let ready = build_workspace_diagnostics(&WorkspaceDiagnosticsInput {
+        selected_engine: Engine::ParakeetV2,
+        engines: &ready_engines,
+        cleanup_opt_in: true,
+        verbatim_first: true,
+        attached_numbers_only: true,
+        verbatim_apps: &inv,
+        dictionary: &dict,
+        snippets: &snips,
+        takes,
+    });
+    assert!(ready.ready_to_dictate);
+    assert!(ready.selected_engine_installed);
+    assert_eq!(ready.installed_engines, 1);
+    assert!(ready.cleanup_opt_in);
+    assert!(ready.verbatim_first);
+    assert!(ready.attached_numbers_only);
+}

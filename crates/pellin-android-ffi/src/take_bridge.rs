@@ -14,7 +14,11 @@ pub use pellin_common::take_lifecycle::{
     PruneReport, TakeExportFormat, TakeRetentionPolicy, TakeStorageStats, MIN_WAV_BYTES,
 };
 use pellin_common::take_lifecycle::{TakeRecord, TakeStatus, TakeStore};
-use pellin_core::decode::SAMPLE_RATE;
+use pellin_core::decode::{list_engine_availability, SAMPLE_RATE};
+use pellin_core::diagnostics::{
+    build_workspace_diagnostics, TakeDiagnosticsSummary, WorkspaceDiagnostics,
+    WorkspaceDiagnosticsInput,
+};
 use pellin_core::postprocess::{
     postprocess_transcript, postprocess_transcript_with_snippets, trace_postprocess_with_snippets,
     PostprocessOptions, PostprocessTrace,
@@ -600,6 +604,118 @@ impl AndroidTakeBridge {
     pub fn storage_stats_json(&self) -> io::Result<String> {
         let stats = self.storage_stats()?;
         serde_json::to_string(&stats)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
+    /// Computes a read-only unified [`WorkspaceDiagnostics`] snapshot across Android
+    /// engine packs, settings, dictionary, snippets, and take storage.
+    pub fn workspace_diagnostics(
+        &self,
+        models_dir: &Path,
+        settings: &AndroidSettingsBridge,
+        dictionary: &AndroidDictionaryBridge,
+        snippets: &AndroidSnippetsBridge,
+    ) -> io::Result<WorkspaceDiagnostics> {
+        let engines = list_engine_availability(models_dir);
+        let verbatim_apps = settings.verbatim_apps_inventory();
+        let dict_stats = dictionary.stats();
+        let snip_stats = snippets.stats();
+        let take_stats = self.storage_stats()?;
+        let s = settings.settings();
+        Ok(build_workspace_diagnostics(&WorkspaceDiagnosticsInput {
+            selected_engine: s.engine.to_core_engine(),
+            engines: &engines,
+            cleanup_opt_in: s.cleanup_opt_in,
+            verbatim_first: s.verbatim_first(),
+            attached_numbers_only: s.attached_numbers_only(),
+            verbatim_apps: &verbatim_apps,
+            dictionary: &dict_stats,
+            snippets: &snip_stats,
+            takes: TakeDiagnosticsSummary {
+                total_takes: take_stats.total_takes,
+                orphaned_takes: take_stats.orphaned_takes,
+                failed_takes: take_stats.failed_takes,
+                total_take_bytes: take_stats.total_bytes(),
+            },
+        }))
+    }
+
+    /// Computes [`Self::workspace_diagnostics`] and serializes it as JSON matching
+    /// CLI `--doctor` field order verbatim.
+    pub fn workspace_diagnostics_json(
+        &self,
+        models_dir: &Path,
+        settings: &AndroidSettingsBridge,
+        dictionary: &AndroidDictionaryBridge,
+        snippets: &AndroidSnippetsBridge,
+    ) -> io::Result<String> {
+        #[derive(Serialize)]
+        struct WorkspaceDiagnosticsJson {
+            ready_to_dictate: bool,
+            selected_engine: &'static str,
+            selected_engine_installed: bool,
+            installed_engines: usize,
+            total_engines: usize,
+            cleanup_opt_in: bool,
+            verbatim_first: bool,
+            attached_numbers_only: bool,
+            builtin_verbatim_rules: usize,
+            custom_verbatim_apps: usize,
+            total_word_entries: usize,
+            active_word_rules: usize,
+            staged_word_suggestions: usize,
+            total_snippets: usize,
+            active_snippet_patterns: usize,
+            total_takes: usize,
+            orphaned_takes: usize,
+            failed_takes: usize,
+            total_take_bytes: u64,
+        }
+
+        let WorkspaceDiagnostics {
+            ready_to_dictate,
+            selected_engine,
+            selected_engine_installed,
+            installed_engines,
+            total_engines,
+            cleanup_opt_in,
+            verbatim_first,
+            attached_numbers_only,
+            builtin_verbatim_rules,
+            custom_verbatim_apps,
+            total_word_entries,
+            active_word_rules,
+            staged_word_suggestions,
+            total_snippets,
+            active_snippet_patterns,
+            total_takes,
+            orphaned_takes,
+            failed_takes,
+            total_take_bytes,
+        } = self.workspace_diagnostics(models_dir, settings, dictionary, snippets)?;
+
+        let dto = WorkspaceDiagnosticsJson {
+            ready_to_dictate,
+            selected_engine,
+            selected_engine_installed,
+            installed_engines,
+            total_engines,
+            cleanup_opt_in,
+            verbatim_first,
+            attached_numbers_only,
+            builtin_verbatim_rules,
+            custom_verbatim_apps,
+            total_word_entries,
+            active_word_rules,
+            staged_word_suggestions,
+            total_snippets,
+            active_snippet_patterns,
+            total_takes,
+            orphaned_takes,
+            failed_takes,
+            total_take_bytes,
+        };
+        serde_json::to_string(&dto)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
 }
