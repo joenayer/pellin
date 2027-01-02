@@ -1758,3 +1758,34 @@ fn settings_model_clear_verbatim_apps_preserves_other_settings_and_builtin_ai_lo
     // Repeated clear is an idempotent no-op
     assert!(settings.clear_verbatim_apps().is_empty());
 }
+
+#[test]
+fn settings_model_evaluate_target_app_reflects_adr004_custom_list_and_cleanup_opt_in() {
+    let mut settings = pellin_ui::sheets::SettingsModel::default();
+    settings.set_cleanup_opt_in(true);
+    assert!(settings.add_verbatim_app("obsidian.exe"));
+
+    let claude =
+        pellin_core::target_app::TargetAppContext::desktop(Some("claude.exe"), Some("Claude"));
+    let claude_eval = settings.evaluate_target_app(&claude);
+    assert!(claude_eval.is_builtin_ai_app);
+    assert!(claude_eval.verbatim_locked);
+    assert!(!claude_eval.effective_cleanup);
+
+    let obsidian =
+        pellin_core::target_app::TargetAppContext::desktop(Some("obsidian.exe"), Some("Vault"));
+    let obsidian_eval = settings.evaluate_target_app(&obsidian);
+    assert!(!obsidian_eval.is_builtin_ai_app);
+    assert_eq!(
+        obsidian_eval.matched_custom_verbatim_app.as_deref(),
+        Some("obsidian")
+    );
+    assert!(obsidian_eval.verbatim_locked);
+    assert!(!obsidian_eval.effective_cleanup);
+
+    let mail =
+        pellin_core::target_app::TargetAppContext::desktop(Some("thunderbird.exe"), Some("Inbox"));
+    let mail_eval = settings.evaluate_target_app(&mail);
+    assert!(!mail_eval.verbatim_locked);
+    assert!(mail_eval.effective_cleanup);
+}

@@ -1,6 +1,6 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--clear-takes`, `--show-settings`,
-//! `--update-settings`, `--reset-settings`, `--clear-verbatim-apps`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
+//! `--update-settings`, `--reset-settings`, `--clear-verbatim-apps`, `--check-target-app`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
 //! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--enable-all-words`, `--disable-all-words`, `--remove-word`, `--clear-words`,
 //! `--postprocess`).
 
@@ -21,7 +21,9 @@ use pellin_core::dictionary::{
 };
 use pellin_core::postprocess::{postprocess_transcript_with_snippets, PostprocessOptions};
 use pellin_core::snippets::LiveSnippets;
-use pellin_core::target_app::{normalize_app_id_token, TargetAppContext};
+use pellin_core::target_app::{
+    evaluate_target_app_policy, normalize_app_id_token, TargetAppContext, TargetAppPolicyEvaluation,
+};
 use pellin_ui::sheets::{AsrEngineChoice, SettingsModel};
 
 /// Attempts to dispatch a non-worker CLI subcommand.
@@ -199,6 +201,23 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --clear-verbatim-apps failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--check-target-app" => {
+            match parse_check_target_app_args(&args[1..])
+                .and_then(|check_args| run_check_target_app(&check_args))
+                .and_then(|(eval, settings)| {
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_target_app_policy_json(&eval, &settings)
+                    ))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --check-target-app failed: {err}");
                     process::exit(1);
                 }
             }
@@ -2630,6 +2649,130 @@ fn format_clear_verbatim_apps_json(removed: &[String], settings: &SettingsModel)
     format!(
         "{{\"removed_apps\":{removed_json},\"removed_count\":{removed_count},\"remaining_count\":{remaining_count},\"settings\":{}}}",
         format_settings_json(settings)
+    )
+}
+
+struct CheckTargetAppArgs {
+    settings_path: Option<PathBuf>,
+    app_id: Option<String>,
+    window_title: Option<String>,
+    cleanup_override: Option<bool>,
+}
+
+fn parse_check_target_app_args(args: &[String]) -> io::Result<CheckTargetAppArgs> {
+    let mut parsed = CheckTargetAppArgs {
+        settings_path: None,
+        app_id: None,
+        window_title: None,
+        cleanup_override: None,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--settings" {
+            let val = next_flag_path(args, i, "--settings", "file")?;
+            assign_unique_path(&mut parsed.settings_path, "--settings", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--settings=") {
+            assign_unique_path(&mut parsed.settings_path, "--settings", val, "file")?;
+            i += 1;
+        } else if arg == "--app-id" {
+            let val = next_flag_value(args, i, "--app-id")?;
+            assign_unique_value(
+                &mut parsed.app_id,
+                "--app-id",
+                parse_non_empty_text_flag("--app-id", val)?,
+            )?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--app-id=") {
+            assign_unique_value(
+                &mut parsed.app_id,
+                "--app-id",
+                parse_non_empty_text_flag("--app-id", val)?,
+            )?;
+            i += 1;
+        } else if arg == "--window-title" {
+            let val = next_flag_value(args, i, "--window-title")?;
+            assign_unique_value(
+                &mut parsed.window_title,
+                "--window-title",
+                parse_non_empty_text_flag("--window-title", val)?,
+            )?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--window-title=") {
+            assign_unique_value(
+                &mut parsed.window_title,
+                "--window-title",
+                parse_non_empty_text_flag("--window-title", val)?,
+            )?;
+            i += 1;
+        } else if arg == "--cleanup" {
+            let val = next_flag_value(args, i, "--cleanup")?;
+            assign_unique_value(
+                &mut parsed.cleanup_override,
+                "--cleanup",
+                parse_bool_flag("--cleanup", val)?,
+            )?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--cleanup=") {
+            assign_unique_value(
+                &mut parsed.cleanup_override,
+                "--cleanup",
+                parse_bool_flag("--cleanup", val)?,
+            )?;
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}` for `--check-target-app`"),
+            ));
+        }
+    }
+    if parsed.app_id.is_none() && parsed.window_title.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "`--check-target-app` requires at least one of `--app-id` or `--window-title`",
+        ));
+    }
+    Ok(parsed)
+}
+
+fn run_check_target_app(
+    args: &CheckTargetAppArgs,
+) -> io::Result<(TargetAppPolicyEvaluation, SettingsModel)> {
+    let path = args
+        .settings_path
+        .clone()
+        .unwrap_or_else(default_settings_path);
+    let settings = SettingsModel::load_or_default(&path)?;
+    let cleanup_opt_in = args.cleanup_override.unwrap_or(settings.cleanup_opt_in);
+    let target = TargetAppContext::desktop(args.app_id.as_deref(), args.window_title.as_deref());
+    let eval = evaluate_target_app_policy(&target, &settings.verbatim_apps, cleanup_opt_in);
+    Ok((eval, settings))
+}
+
+fn format_optional_json_str(value: Option<&str>) -> String {
+    match value {
+        Some(raw) => format!("\"{}\"", escape_json(raw)),
+        None => "null".to_string(),
+    }
+}
+
+fn format_target_app_policy_json(
+    eval: &TargetAppPolicyEvaluation,
+    settings: &SettingsModel,
+) -> String {
+    let normalized = format_optional_json_str(eval.normalized_app_id.as_deref());
+    let matched_custom = format_optional_json_str(eval.matched_custom_verbatim_app.as_deref());
+    format!(
+        "{{\"app_class\":\"{}\",\"normalized_app_id\":{normalized},\"is_builtin_ai_app\":{},\"matched_custom_verbatim_app\":{matched_custom},\"verbatim_locked\":{},\"cleanup_opt_in\":{},\"effective_cleanup\":{},\"verbatim_first\":{},\"attached_numbers_only\":{}}}",
+        eval.app_class.as_str(),
+        eval.is_builtin_ai_app,
+        eval.verbatim_locked,
+        eval.cleanup_opt_in,
+        eval.effective_cleanup,
+        settings.verbatim_first(),
+        settings.attached_numbers_only()
     )
 }
 
