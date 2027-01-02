@@ -204,6 +204,31 @@ impl AndroidDictionaryBridge {
         self.commit_active_change(next)
     }
 
+    /// Removes entries matching optional `status_filter` and `enabled_filter` in a
+    /// single atomic transaction (pre-compile -> atomic save -> live swap), skipping
+    /// disk writes when no entry matched, and returning a JSON summary.
+    pub fn clear_entries_json(
+        &mut self,
+        status_filter: Option<EntryStatus>,
+        enabled_filter: Option<bool>,
+    ) -> io::Result<String> {
+        let mut next = self.store.clone();
+        let removed_ids = next.clear_entries(status_filter, enabled_filter);
+        if !removed_ids.is_empty() {
+            self.commit_active_change(next)?;
+        }
+        let payload = serde_json::json!({
+            "removed_ids": removed_ids,
+            "removed_count": removed_ids.len(),
+            "active_count": self.active_count(),
+            "staged_count": self.staged_count(),
+            "remaining_count": self.store.entries().len(),
+            "active_rules": self.active_rule_count(),
+        });
+        serde_json::to_string(&payload)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
     /// Updates an existing `Active` or `Staged` entry in place and returns its updated
     /// JSON representation. Preserves `id`, `status`, `source`, and `enabled` state;
     /// editing a `Staged` entry persists atomically without activating it (ADR-003).

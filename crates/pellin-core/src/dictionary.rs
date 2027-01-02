@@ -212,6 +212,28 @@ impl DictionaryStore {
         self.entries.len() < before
     }
 
+    /// Removes entries matching optional `status_filter` and `enabled_filter`,
+    /// preserving the order of remaining entries. Returns removed entry IDs in
+    /// original entry order.
+    pub fn clear_entries(
+        &mut self,
+        status_filter: Option<EntryStatus>,
+        enabled_filter: Option<bool>,
+    ) -> Vec<String> {
+        let mut removed = Vec::new();
+        self.entries.retain(|entry| {
+            let status_match = status_filter.is_none_or(|s| entry.status == s);
+            let enabled_match = enabled_filter.is_none_or(|en| entry.enabled == en);
+            if status_match && enabled_match {
+                removed.push(entry.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        removed
+    }
+
     /// Updates an existing entry's `spoken` variants, `written` form, `case_sensitive`,
     /// and `whole_word` flags in place while preserving `id`, `status` (`Active` vs
     /// `Staged`), `source`, and `enabled` state (ADR-003 staged sovereignty).

@@ -1,7 +1,7 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--clear-takes`, `--show-settings`,
 //! `--update-settings`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
-//! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--enable-all-words`, `--disable-all-words`, `--remove-word`,
+//! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--enable-all-words`, `--disable-all-words`, `--remove-word`, `--clear-words`,
 //! `--postprocess`).
 
 use std::env;
@@ -407,6 +407,19 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --remove-word failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--clear-words" => {
+            match parse_clear_words_cli_args(&args[1..])
+                .and_then(|parsed| run_clear_words(&parsed))
+                .and_then(|report| write_stdout(&format!("{}\n", format_clear_words_json(&report))))
+            {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --clear-words failed: {err}");
                     process::exit(1);
                 }
             }
@@ -1820,6 +1833,127 @@ fn format_batch_toggle_words_json(report: &BatchToggleWordsReport) -> String {
         report.enabled,
         report.active_count,
         report.staged_count,
+        report.active_rules
+    )
+}
+
+struct ClearWordsArgs {
+    status: Option<EntryStatus>,
+    enabled: Option<bool>,
+    dict_path: PathBuf,
+}
+
+struct ClearWordsReport {
+    removed_ids: Vec<String>,
+    active_count: usize,
+    staged_count: usize,
+    remaining_count: usize,
+    active_rules: usize,
+}
+
+fn parse_clear_words_cli_args(args: &[String]) -> io::Result<ClearWordsArgs> {
+    let mut status: Option<EntryStatus> = None;
+    let mut enabled: Option<bool> = None;
+    let mut dict_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--status" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--status requires a value (active or staged)",
+                )
+            })?;
+            parse_word_status_flag(&mut status, val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--status=") {
+            parse_word_status_flag(&mut status, val)?;
+            i += 1;
+        } else if arg == "--enabled" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--enabled requires a boolean value (true or false)",
+                )
+            })?;
+            parse_bool_filter_flag(&mut enabled, "--enabled", val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--enabled=") {
+            parse_bool_filter_flag(&mut enabled, "--enabled", val)?;
+            i += 1;
+        } else if arg == "--dictionary" {
+            let val = args.get(i + 1).map(String::as_str).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--dictionary requires a path value",
+                )
+            })?;
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--dictionary=") {
+            assign_unique_path(&mut dict_path, "--dictionary", val, "file")?;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown flag `{arg}` for `--clear-words`"),
+            ));
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected positional argument `{arg}` for `--clear-words`"),
+            ));
+        }
+    }
+
+    Ok(ClearWordsArgs {
+        status,
+        enabled,
+        dict_path: dict_path.unwrap_or_else(default_dictionary_path),
+    })
+}
+
+fn run_clear_words(args: &ClearWordsArgs) -> io::Result<ClearWordsReport> {
+    let mut store = match DictionaryStore::load_json(&args.dict_path) {
+        Ok(loaded) => loaded,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DictionaryStore::new(),
+        Err(err) => return Err(err),
+    };
+    let removed_ids = store.clear_entries(args.status, args.enabled);
+    let compiled = CompiledDictionary::compile(store.entries())
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    if !removed_ids.is_empty() {
+        store.save_atomic_json(&args.dict_path)?;
+    }
+    let active_count = store
+        .entries()
+        .iter()
+        .filter(|e| e.status == EntryStatus::Active)
+        .count();
+    let staged_count = store
+        .entries()
+        .iter()
+        .filter(|e| e.status == EntryStatus::Staged)
+        .count();
+    Ok(ClearWordsReport {
+        removed_ids,
+        active_count,
+        staged_count,
+        remaining_count: store.entries().len(),
+        active_rules: compiled.rule_count(),
+    })
+}
+
+fn format_clear_words_json(report: &ClearWordsReport) -> String {
+    format!(
+        "{{\"removed_ids\":{},\"removed_count\":{},\"active_count\":{},\"staged_count\":{},\"remaining_count\":{},\"active_rules\":{}}}",
+        format_json_string_array(&report.removed_ids),
+        report.removed_ids.len(),
+        report.active_count,
+        report.staged_count,
+        report.remaining_count,
         report.active_rules
     )
 }

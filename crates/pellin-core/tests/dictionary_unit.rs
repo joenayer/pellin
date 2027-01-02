@@ -771,3 +771,55 @@ fn set_all_active_enabled_respects_staged_sovereignty_preserves_order_and_is_ide
     // Repeated enable is an idempotent no-op
     assert!(store.set_all_active_enabled(true).is_empty());
 }
+
+#[test]
+fn clear_entries_filters_by_status_and_enabled_preserves_order_and_is_idempotent() {
+    let mut store = DictionaryStore::new();
+    // Empty store is a no-op
+    assert!(store.clear_entries(None, None).is_empty());
+    assert!(store
+        .clear_entries(Some(EntryStatus::Active), Some(false))
+        .is_empty());
+
+    let a1 = store.stage_candidate(
+        vec!["kuber netes".to_string()],
+        "Kubernetes".to_string(),
+        EntrySource::Manual,
+    );
+    let a2 = store.stage_candidate(
+        vec!["post gres".to_string()],
+        "PostgreSQL".to_string(),
+        EntrySource::Manual,
+    );
+    let s1 = store.stage_candidate(
+        vec!["kube ctl".to_string()],
+        "kubectl".to_string(),
+        EntrySource::Suggested,
+    );
+    assert!(store.approve(&a1));
+    assert!(store.approve(&a2));
+    assert!(store.set_enabled(&a2, false));
+
+    // Clear only disabled active entries -> only a2 removed; a1 (active enabled) and s1 (staged) remain in order
+    let removed_disabled = store.clear_entries(Some(EntryStatus::Active), Some(false));
+    assert_eq!(removed_disabled, vec![a2]);
+    let remaining_ids: Vec<&str> = store.entries().iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(remaining_ids, vec![a1.as_str(), s1.as_str()]);
+
+    // Repeated filter clear is an idempotent no-op
+    assert!(store
+        .clear_entries(Some(EntryStatus::Active), Some(false))
+        .is_empty());
+
+    // Clear only staged entries -> s1 removed; a1 remains
+    let removed_staged = store.clear_entries(Some(EntryStatus::Staged), None);
+    assert_eq!(removed_staged, vec![s1]);
+    assert_eq!(store.entries().len(), 1);
+    assert_eq!(store.entries()[0].id, a1);
+
+    // Clear all remaining -> a1 removed; store is empty
+    let removed_all = store.clear_entries(None, None);
+    assert_eq!(removed_all, vec![a1]);
+    assert!(store.entries().is_empty());
+    assert!(store.clear_entries(None, None).is_empty());
+}

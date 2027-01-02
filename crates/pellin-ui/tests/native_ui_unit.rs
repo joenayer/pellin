@@ -1611,3 +1611,72 @@ fn my_words_model_set_all_active_enabled_hot_reloads_and_skips_noop_writes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn my_words_model_clear_entries_hot_reloads_and_skips_noop_writes() {
+    let dir = unique_temp_dir("my_words_model_clear_entries");
+    let dict_path = dir.join("dictionary.json");
+    let live = std::sync::Arc::new(
+        pellin_core::dictionary::LiveDictionary::try_new(
+            &pellin_core::dictionary::DictionaryStore::new(),
+        )
+        .expect("empty live dictionary"),
+    );
+    let mut model = pellin_ui::sheets::MyWordsModel::load_or_new(&dict_path, live.clone())
+        .expect("load empty model");
+
+    // Empty store no-op must not create dictionary.json
+    assert!(model
+        .clear_entries(None, None)
+        .expect("empty clear")
+        .is_empty());
+    assert!(!dict_path.exists());
+
+    let a1 = model
+        .stage_candidate("kuber netes", "Kubernetes", false, true)
+        .expect("stage a1");
+    let a2 = model
+        .stage_candidate("post gres", "PostgreSQL", false, true)
+        .expect("stage a2");
+    let s1 = model
+        .stage_candidate("kube ctl", "kubectl", false, true)
+        .expect("stage s1");
+    model.approve_staged(&a1).expect("approve a1");
+    model.approve_staged(&a2).expect("approve a2");
+    model.set_entry_enabled(&a2, false).expect("disable a2");
+    assert_eq!(live.rule_count(), 1);
+
+    // Clear disabled active entries -> a2 removed; live matcher still has a1
+    let removed_disabled = model
+        .clear_entries(
+            Some(pellin_core::dictionary::EntryStatus::Active),
+            Some(false),
+        )
+        .expect("clear disabled active");
+    assert_eq!(removed_disabled, vec![a2]);
+    assert_eq!(live.rule_count(), 1);
+    assert_eq!(model.active_entries().len(), 1);
+    assert_eq!(model.staged_entries().len(), 1);
+
+    // Repeated no-op preserves exact disk bytes
+    let raw_before = std::fs::read(&dict_path).expect("read dictionary.json");
+    assert!(model
+        .clear_entries(
+            Some(pellin_core::dictionary::EntryStatus::Active),
+            Some(false)
+        )
+        .expect("noop clear")
+        .is_empty());
+    let raw_after = std::fs::read(&dict_path).expect("re-read dictionary.json");
+    assert_eq!(raw_before, raw_after);
+
+    // Clear all -> a1 and s1 removed; live matcher drops to 0 rules
+    let removed_all = model.clear_entries(None, None).expect("clear all");
+    assert_eq!(removed_all, vec![a1, s1]);
+    assert_eq!(live.rule_count(), 0);
+    assert_eq!(live.apply("kuber netes"), "kuber netes");
+    assert!(model.active_entries().is_empty());
+    assert!(model.staged_entries().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

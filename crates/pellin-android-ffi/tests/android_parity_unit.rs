@@ -1799,3 +1799,85 @@ fn android_dictionary_bridge_set_all_active_enabled_json_parity_and_sovereignty(
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_dictionary_bridge_clear_entries_json_parity_and_noop_guard() {
+    let dir = temp_dir("android_dict_clear_entries");
+    let dict_path = dir.join("dictionary.json");
+    let mut bridge =
+        pellin_android_ffi::dictionary_bridge::AndroidDictionaryBridge::open(&dict_path)
+            .expect("open dictionary bridge");
+
+    // Empty store no-op returns zero counts and does not create dictionary.json
+    let empty_json = bridge.clear_entries_json(None, None).expect("empty clear");
+    assert!(
+        empty_json.contains("\"removed_ids\":[]"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"removed_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"active_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"staged_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"remaining_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"active_rules\":0"),
+        "got {empty_json}"
+    );
+    assert!(!dict_path.exists());
+
+    let a1 = bridge
+        .stage_candidate("kuber netes", "Kubernetes")
+        .expect("stage a1");
+    let a2 = bridge
+        .stage_candidate("post gres", "PostgreSQL")
+        .expect("stage a2");
+    let s1 = bridge
+        .stage_candidate("kube ctl", "kubectl")
+        .expect("stage s1");
+    bridge.approve_staged(&a1).expect("approve a1");
+    bridge.approve_staged(&a2).expect("approve a2");
+    bridge.set_entry_enabled(&a2, false).expect("disable a2");
+
+    // Clear disabled active entries -> only a2 removed; a1 + s1 remain
+    let dis_json = bridge
+        .clear_entries_json(
+            Some(pellin_core::dictionary::EntryStatus::Active),
+            Some(false),
+        )
+        .expect("clear disabled active");
+    assert!(
+        dis_json.contains(&format!("\"removed_ids\":[\"{a2}\"]")),
+        "got {dis_json}"
+    );
+    assert!(dis_json.contains("\"removed_count\":1"), "got {dis_json}");
+    assert!(dis_json.contains("\"active_count\":1"), "got {dis_json}");
+    assert!(dis_json.contains("\"staged_count\":1"), "got {dis_json}");
+    assert!(dis_json.contains("\"remaining_count\":2"), "got {dis_json}");
+    assert!(dis_json.contains("\"active_rules\":1"), "got {dis_json}");
+
+    // Clear all -> a1 and s1 removed; live matcher drops to 0 rules
+    let all_json = bridge.clear_entries_json(None, None).expect("clear all");
+    assert!(
+        all_json.contains(&format!("\"removed_ids\":[\"{a1}\",\"{s1}\"]")),
+        "got {all_json}"
+    );
+    assert!(all_json.contains("\"removed_count\":2"), "got {all_json}");
+    assert!(all_json.contains("\"active_count\":0"), "got {all_json}");
+    assert!(all_json.contains("\"staged_count\":0"), "got {all_json}");
+    assert!(all_json.contains("\"remaining_count\":0"), "got {all_json}");
+    assert!(all_json.contains("\"active_rules\":0"), "got {all_json}");
+    assert_eq!(bridge.apply_text("kuber netes"), "kuber netes");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
