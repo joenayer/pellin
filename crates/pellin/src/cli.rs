@@ -19,7 +19,10 @@ use pellin_core::dictionary::{
     CompiledDictionary, DictionaryEntry, DictionaryStats, DictionaryStore, EditSuggestion,
     EntrySource, EntryStatus, LiveDictionary, MAX_DICTIONARY_BYTES,
 };
-use pellin_core::postprocess::{postprocess_transcript_with_snippets, PostprocessOptions};
+use pellin_core::postprocess::{
+    postprocess_transcript_with_snippets, trace_postprocess_with_snippets, PostprocessOptions,
+    PostprocessTrace,
+};
 use pellin_core::snippets::LiveSnippets;
 use pellin_core::target_app::{
     evaluate_target_app_policy, normalize_app_id_token, TargetAppContext, TargetAppPolicyEvaluation,
@@ -492,13 +495,27 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
             true
         }
         "--postprocess" => {
-            match parse_postprocess_cli_args(&args[1..])
+            match parse_postprocess_cli_args_for(&args[1..], "--postprocess")
                 .and_then(run_postprocess)
                 .and_then(|report| write_stdout(&format!("{}\n", format_postprocess_json(&report))))
             {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --postprocess failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--trace-postprocess" => {
+            match parse_postprocess_cli_args_for(&args[1..], "--trace-postprocess")
+                .and_then(run_trace_postprocess)
+                .and_then(|trace| {
+                    write_stdout(&format!("{}\n", format_postprocess_trace_json(&trace)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --trace-postprocess failed: {err}");
                     process::exit(1);
                 }
             }
@@ -2831,7 +2848,7 @@ fn parse_non_empty_text_flag(flag: &str, raw: &str) -> io::Result<String> {
     Ok(trimmed.to_string())
 }
 
-fn parse_postprocess_cli_args(args: &[String]) -> io::Result<PostprocessArgs> {
+fn parse_postprocess_cli_args_for(args: &[String], cmd: &str) -> io::Result<PostprocessArgs> {
     let mut text: Option<String> = None;
     let mut dict_path: Option<PathBuf> = None;
     let mut snippets_path: Option<PathBuf> = None;
@@ -2952,7 +2969,7 @@ fn parse_postprocess_cli_args(args: &[String]) -> io::Result<PostprocessArgs> {
     let text = text.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "missing input text for `--postprocess`",
+            format!("missing input text for `{cmd}`"),
         )
     })?;
     Ok(PostprocessArgs {
@@ -3019,6 +3036,73 @@ fn format_postprocess_json(report: &PostprocessCliReport) -> String {
             escape_json(text)
         ),
     }
+}
+
+fn run_trace_postprocess(spec: PostprocessArgs) -> io::Result<PostprocessTrace> {
+    let store = run_list_words(spec.dict_path.as_deref())?;
+    let live_dict = LiveDictionary::try_new(&store)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    let snippet_store = crate::cli_snippets::run_list_snippets(spec.snippets_path.as_deref())?;
+    let live_snippets = LiveSnippets::try_new(&snippet_store)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+    let settings = match spec.settings_path.as_deref() {
+        Some(path) => Some(run_show_settings(Some(path))?),
+        None if spec.cleanup_override.is_some() => run_show_settings(None).ok(),
+        None => Some(run_show_settings(None)?),
+    };
+    let base_cleanup = settings.as_ref().map(|s| s.cleanup_opt_in).unwrap_or(false);
+    let cleanup_opt_in = spec.cleanup_override.unwrap_or(base_cleanup);
+    let verbatim_apps = settings.map(|s| s.verbatim_apps).unwrap_or_default();
+    let target = TargetAppContext::desktop(spec.app_id.as_deref(), spec.window_title.as_deref());
+    Ok(trace_postprocess_with_snippets(
+        &spec.text,
+        &live_dict,
+        &live_snippets,
+        cleanup_opt_in,
+        &target,
+        &verbatim_apps,
+    ))
+}
+
+fn format_postprocess_trace_json(trace: &PostprocessTrace) -> String {
+    let PostprocessTrace {
+        raw,
+        after_cleanup,
+        after_dictionary,
+        text,
+        cleanup_applied,
+        cleanup_changed,
+        dictionary_changed,
+        snippets_expanded,
+        active_rules,
+        active_snippets,
+        policy:
+            TargetAppPolicyEvaluation {
+                app_class,
+                normalized_app_id,
+                is_builtin_ai_app,
+                matched_custom_verbatim_app,
+                verbatim_locked,
+                cleanup_opt_in,
+                effective_cleanup,
+            },
+    } = trace;
+    let norm_json = match normalized_app_id {
+        Some(id) => format!("\"{}\"", escape_json(id)),
+        None => "null".to_string(),
+    };
+    let matched_json = match matched_custom_verbatim_app {
+        Some(app) => format!("\"{}\"", escape_json(app)),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\"raw\":\"{}\",\"after_cleanup\":\"{}\",\"after_dictionary\":\"{}\",\"text\":\"{}\",\"cleanup_applied\":{cleanup_applied},\"cleanup_changed\":{cleanup_changed},\"dictionary_changed\":{dictionary_changed},\"snippets_expanded\":{snippets_expanded},\"active_rules\":{active_rules},\"active_snippets\":{active_snippets},\"policy\":{{\"app_class\":\"{}\",\"normalized_app_id\":{norm_json},\"is_builtin_ai_app\":{is_builtin_ai_app},\"matched_custom_verbatim_app\":{matched_json},\"verbatim_locked\":{verbatim_locked},\"cleanup_opt_in\":{cleanup_opt_in},\"effective_cleanup\":{effective_cleanup}}}}}",
+        escape_json(raw),
+        escape_json(after_cleanup),
+        escape_json(after_dictionary),
+        escape_json(text),
+        app_class.as_str(),
+    )
 }
 
 fn run_word_stats(dict_path: Option<&Path>) -> io::Result<DictionaryStats> {

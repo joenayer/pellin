@@ -1134,3 +1134,79 @@ fn pipeline_with_snippets_expands_after_dictionary_even_in_ai_apps() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pipeline_trace_postprocess_reports_stages_and_respects_custom_verbatim_and_ai_apps() {
+    use pellin_core::snippets::LiveSnippets;
+    use pellin_core::target_app::{TargetAppClass, TargetAppContext};
+    use pellin_ui::sheets::SnippetsModel;
+
+    let dir = temp_dir("pipeline_trace_postprocess");
+    let dict_path = dir.join("dictionary.json");
+    let snip_path = dir.join("snippets.json");
+
+    let live_dict = Arc::new(LiveDictionary::try_new(&DictionaryStore::new()).expect("empty live"));
+    let mut app = AppViewModel::new(&dict_path, live_dict).expect("init app");
+    let word_id = app
+        .my_words_mut()
+        .stage_candidate("pell in", "Pellin", false, true)
+        .expect("stage word");
+    app.my_words_mut()
+        .approve_staged(&word_id)
+        .expect("approve word");
+    app.settings_mut().cleanup_opt_in = true;
+    app.settings_mut()
+        .verbatim_apps
+        .push("obsidian.exe".to_string());
+
+    let live_snippets = Arc::new(LiveSnippets::empty());
+    let mut snippets_model =
+        SnippetsModel::load_or_new(&snip_path, Arc::clone(&live_snippets)).expect("init snippets");
+    snippets_model
+        .add_snippet("pellin repo", "https://github.com/joenayer/pellin")
+        .expect("add repo snippet");
+
+    let take_store = TakeStore::new(dir.join("takes")).expect("init take store");
+    let pipeline = DictationPipeline::with_snippets(app, take_store, live_snippets);
+
+    // 1. Standard app runs cleanup + dictionary + snippet
+    let std_trace = pipeline.trace_postprocess(
+        "um open pell in repo",
+        &TargetAppContext::desktop(Some("slack.exe"), None),
+    );
+    assert!(std_trace.cleanup_applied);
+    assert!(std_trace.cleanup_changed);
+    assert!(std_trace.dictionary_changed);
+    assert_eq!(std_trace.after_cleanup, "Open pell in repo.");
+    assert_eq!(std_trace.after_dictionary, "Open Pellin repo.");
+    assert_eq!(std_trace.text, "Open https://github.com/joenayer/pellin.");
+    assert_eq!(std_trace.snippets_expanded, 1);
+    assert_eq!(std_trace.active_rules, 1);
+    assert_eq!(std_trace.active_snippets, 1);
+    assert_eq!(std_trace.policy.app_class, TargetAppClass::Standard);
+    assert!(!std_trace.policy.verbatim_locked);
+
+    // 2. Custom verbatim app blocks cleanup while preserving dictionary + snippet
+    let verbatim_trace = pipeline.trace_postprocess(
+        "um open pell in repo",
+        &TargetAppContext::desktop(Some("Obsidian.exe"), None),
+    );
+    assert!(!verbatim_trace.cleanup_applied);
+    assert!(!verbatim_trace.cleanup_changed);
+    assert!(verbatim_trace.dictionary_changed);
+    assert_eq!(verbatim_trace.after_cleanup, "um open pell in repo");
+    assert_eq!(verbatim_trace.after_dictionary, "um open Pellin repo");
+    assert_eq!(
+        verbatim_trace.text,
+        "um open https://github.com/joenayer/pellin"
+    );
+    assert_eq!(
+        verbatim_trace.policy.matched_custom_verbatim_app.as_deref(),
+        Some("obsidian")
+    );
+
+    // 3. Read-only: zero takes created
+    assert_eq!(pipeline.app().past_dictations().rows().len(), 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}

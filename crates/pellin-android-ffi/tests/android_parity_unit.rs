@@ -2311,3 +2311,97 @@ fn android_snippets_bridge_stats_json_reports_counts_and_matches_live_patterns()
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_take_bridge_trace_postprocess_json_matches_stages_and_policy_parity() {
+    let dir = temp_dir("android_trace_postprocess");
+    let takes_dir = dir.join("takes");
+    let settings_path = dir.join("settings.json");
+    let dict_path = dir.join("dictionary.json");
+    let snip_path = dir.join("snippets.json");
+
+    let takes = pellin_android_ffi::take_bridge::AndroidTakeBridge::open(&takes_dir)
+        .expect("open takes bridge");
+    let mut settings =
+        pellin_android_ffi::engine_bridge::AndroidSettingsBridge::open(&settings_path)
+            .expect("open settings bridge");
+    settings.set_cleanup_opt_in(true).expect("enable cleanup");
+    settings
+        .add_verbatim_app("md.obsidian")
+        .expect("add custom verbatim app");
+
+    let mut dict = pellin_android_ffi::dictionary_bridge::AndroidDictionaryBridge::open(&dict_path)
+        .expect("open dict bridge");
+    let word_id = dict
+        .stage_candidate("pell in", "Pellin")
+        .expect("stage word");
+    dict.approve_staged(&word_id).expect("approve word");
+
+    let mut snips = pellin_android_ffi::snippets_bridge::AndroidSnippetsBridge::open(&snip_path)
+        .expect("open snippets bridge");
+    snips
+        .add_snippet("pellin repo", "https://github.com/joenayer/pellin")
+        .expect("add snippet");
+
+    // 1. Standard Android app: all 3 stages execute
+    let trace = takes.trace_postprocess(
+        "um open pell in repo",
+        "com.slack",
+        &settings,
+        &dict,
+        &snips,
+    );
+    assert!(trace.cleanup_applied);
+    assert!(trace.cleanup_changed);
+    assert!(trace.dictionary_changed);
+    assert_eq!(trace.after_cleanup, "Open pell in repo.");
+    assert_eq!(trace.after_dictionary, "Open Pellin repo.");
+    assert_eq!(trace.text, "Open https://github.com/joenayer/pellin.");
+    assert_eq!(trace.snippets_expanded, 1);
+    assert_eq!(trace.active_rules, 1);
+    assert_eq!(trace.active_snippets, 1);
+
+    let json = takes
+        .trace_postprocess_json(
+            "um open pell in repo",
+            "com.slack",
+            &settings,
+            &dict,
+            &snips,
+        )
+        .expect("trace_postprocess_json");
+    assert_eq!(
+        json,
+        "{\"raw\":\"um open pell in repo\",\"after_cleanup\":\"Open pell in repo.\",\"after_dictionary\":\"Open Pellin repo.\",\"text\":\"Open https://github.com/joenayer/pellin.\",\"cleanup_applied\":true,\"cleanup_changed\":true,\"dictionary_changed\":true,\"snippets_expanded\":1,\"active_rules\":1,\"active_snippets\":1,\"policy\":{\"app_class\":\"standard\",\"normalized_app_id\":\"com.slack\",\"is_builtin_ai_app\":false,\"matched_custom_verbatim_app\":null,\"verbatim_locked\":false,\"cleanup_opt_in\":true,\"effective_cleanup\":true}}"
+    );
+
+    // 2. Custom verbatim Android app: cleanup blocked, dictionary + snippets active
+    let custom_json = takes
+        .trace_postprocess_json(
+            "um open pell in repo",
+            "MD.OBSIDIAN",
+            &settings,
+            &dict,
+            &snips,
+        )
+        .expect("custom verbatim trace json");
+    assert_eq!(
+        custom_json,
+        "{\"raw\":\"um open pell in repo\",\"after_cleanup\":\"um open pell in repo\",\"after_dictionary\":\"um open Pellin repo\",\"text\":\"um open https://github.com/joenayer/pellin\",\"cleanup_applied\":false,\"cleanup_changed\":false,\"dictionary_changed\":true,\"snippets_expanded\":1,\"active_rules\":1,\"active_snippets\":1,\"policy\":{\"app_class\":\"standard\",\"normalized_app_id\":\"md.obsidian\",\"is_builtin_ai_app\":false,\"matched_custom_verbatim_app\":\"md.obsidian\",\"verbatim_locked\":true,\"cleanup_opt_in\":true,\"effective_cleanup\":false}}"
+    );
+
+    // 3. Built-in AI app (ChatGPT Android): cleanup unconditionally blocked
+    let ai_trace = takes.trace_postprocess(
+        "um open pell in repo",
+        "com.openai.chatgpt",
+        &settings,
+        &dict,
+        &snips,
+    );
+    assert!(ai_trace.policy.is_builtin_ai_app);
+    assert!(ai_trace.policy.verbatim_locked);
+    assert!(!ai_trace.cleanup_applied);
+    assert_eq!(ai_trace.text, "um open https://github.com/joenayer/pellin");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

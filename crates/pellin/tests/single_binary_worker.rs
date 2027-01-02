@@ -6216,3 +6216,174 @@ fn cli_snippet_stats_reports_counts_is_readonly_and_enforces_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_trace_postprocess_reports_stages_is_readonly_and_enforces_guards() {
+    let dir = unique_temp_dir("cli_trace_postprocess");
+    let dict_path = dir.join("dictionary.json");
+    let snip_path = dir.join("snippets.json");
+    let settings_path = dir.join("settings.json");
+
+    // 1. Default missing env paths: read-only, creates zero files, returns clean verbatim trace
+    let missing_out = std::process::Command::new(pellin_bin())
+        .args(["--trace-postprocess", "um hello world"])
+        .env("PELLIN_DICTIONARY_PATH", &dict_path)
+        .env("PELLIN_SNIPPETS_PATH", &snip_path)
+        .env("PELLIN_SETTINGS_PATH", &settings_path)
+        .output()
+        .expect("run --trace-postprocess on missing env paths");
+    assert!(
+        missing_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&missing_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&missing_out.stdout).trim(),
+        "{\"raw\":\"um hello world\",\"after_cleanup\":\"um hello world\",\"after_dictionary\":\"um hello world\",\"text\":\"um hello world\",\"cleanup_applied\":false,\"cleanup_changed\":false,\"dictionary_changed\":false,\"snippets_expanded\":0,\"active_rules\":0,\"active_snippets\":0,\"policy\":{\"app_class\":\"standard\",\"normalized_app_id\":null,\"is_builtin_ai_app\":false,\"matched_custom_verbatim_app\":null,\"verbatim_locked\":false,\"cleanup_opt_in\":false,\"effective_cleanup\":false}}"
+    );
+    assert!(!dict_path.exists());
+    assert!(!snip_path.exists());
+    assert!(!settings_path.exists());
+
+    // 2. Seed dictionary, snippet, and settings (cleanup_opt_in=true, verbatim_apps=[obsidian.exe])
+    let dict_str = dict_path.to_string_lossy().to_string();
+    let snip_str = snip_path.to_string_lossy().to_string();
+    let settings_str = settings_path.to_string_lossy().to_string();
+
+    let add_w = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-word",
+            "Pellin",
+            "--spoken",
+            "pell in",
+            "--dictionary",
+            &dict_str,
+        ])
+        .output()
+        .expect("add word");
+    assert!(
+        add_w.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add_w.stderr)
+    );
+    let approve_w = std::process::Command::new(pellin_bin())
+        .args(["--approve-all-words", "--dictionary", &dict_str])
+        .output()
+        .expect("approve word");
+    assert!(
+        approve_w.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&approve_w.stderr)
+    );
+
+    let add_s = std::process::Command::new(pellin_bin())
+        .args([
+            "--add-snippet",
+            "pellin repo",
+            "https://github.com/joenayer/pellin",
+            "--snippets",
+            &snip_str,
+        ])
+        .output()
+        .expect("add snippet");
+    assert!(add_s.status.success());
+
+    let upd_cfg = std::process::Command::new(pellin_bin())
+        .args([
+            "--update-settings",
+            "--cleanup",
+            "true",
+            "--add-verbatim-app",
+            "obsidian.exe",
+            "--settings",
+            &settings_str,
+        ])
+        .output()
+        .expect("update settings");
+    assert!(upd_cfg.status.success());
+
+    // 3. Standard app runs cleanup + dictionary + snippet with exact JSON parity
+    let std_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--trace-postprocess",
+            "um open pell in repo",
+            "--dictionary",
+            &dict_str,
+            "--snippets",
+            &snip_str,
+            "--settings",
+            &settings_str,
+            "--app-id",
+            "slack.exe",
+        ])
+        .output()
+        .expect("run --trace-postprocess standard");
+    assert!(
+        std_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&std_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&std_out.stdout).trim(),
+        "{\"raw\":\"um open pell in repo\",\"after_cleanup\":\"Open pell in repo.\",\"after_dictionary\":\"Open Pellin repo.\",\"text\":\"Open https://github.com/joenayer/pellin.\",\"cleanup_applied\":true,\"cleanup_changed\":true,\"dictionary_changed\":true,\"snippets_expanded\":1,\"active_rules\":1,\"active_snippets\":1,\"policy\":{\"app_class\":\"standard\",\"normalized_app_id\":\"slack\",\"is_builtin_ai_app\":false,\"matched_custom_verbatim_app\":null,\"verbatim_locked\":false,\"cleanup_opt_in\":true,\"effective_cleanup\":true}}"
+    );
+
+    // 4. Custom verbatim app blocks cleanup while dictionary + snippets still expand
+    let custom_out = std::process::Command::new(pellin_bin())
+        .args([
+            "--trace-postprocess",
+            "um open pell in repo",
+            "--dictionary",
+            &dict_str,
+            "--snippets",
+            &snip_str,
+            "--settings",
+            &settings_str,
+            "--app-id=Obsidian.exe",
+        ])
+        .output()
+        .expect("run --trace-postprocess custom verbatim");
+    assert!(
+        custom_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&custom_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&custom_out.stdout).trim(),
+        "{\"raw\":\"um open pell in repo\",\"after_cleanup\":\"um open pell in repo\",\"after_dictionary\":\"um open Pellin repo\",\"text\":\"um open https://github.com/joenayer/pellin\",\"cleanup_applied\":false,\"cleanup_changed\":false,\"dictionary_changed\":true,\"snippets_expanded\":1,\"active_rules\":1,\"active_snippets\":1,\"policy\":{\"app_class\":\"standard\",\"normalized_app_id\":\"obsidian\",\"is_builtin_ai_app\":false,\"matched_custom_verbatim_app\":\"obsidian\",\"verbatim_locked\":true,\"cleanup_opt_in\":true,\"effective_cleanup\":false}}"
+    );
+
+    // 5. Guards: missing text, unknown flag, directory path, and Unix symlink rejection
+    let dir_str = dir.to_string_lossy().to_string();
+    for bad_args in [
+        vec!["--trace-postprocess"],
+        vec!["--trace-postprocess", "hello", "--bogus"],
+        vec!["--trace-postprocess", "hello", "--settings", &dir_str],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid --trace-postprocess");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let link_path = dir.join("settings-link.json");
+        std::os::unix::fs::symlink(&settings_path, &link_path).expect("create symlink");
+        let link_out = std::process::Command::new(pellin_bin())
+            .args(["--trace-postprocess", "hello", "--settings"])
+            .arg(&link_path)
+            .output()
+            .expect("run symlink --trace-postprocess");
+        assert!(
+            !link_out.status.success(),
+            "--trace-postprocess must reject symlink paths"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

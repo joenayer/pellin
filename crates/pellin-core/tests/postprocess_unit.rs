@@ -175,3 +175,103 @@ fn postprocess_with_snippets_expands_in_verbatim_and_ai_apps_after_dictionary() 
         "um check https://github.com/joenayer/pellin please Best,\nJoel"
     );
 }
+
+#[test]
+fn trace_postprocess_with_snippets_reports_stages_policy_and_matches_production() {
+    use pellin_core::postprocess::{
+        postprocess_transcript_with_snippets, trace_postprocess_with_snippets, PostprocessTrace,
+    };
+    use pellin_core::snippets::{LiveSnippets, SnippetStore};
+    use pellin_core::target_app::{TargetAppClass, TargetAppContext};
+
+    let live_dict = dictionary_with_pellin();
+    let mut snip_store = SnippetStore::new();
+    snip_store
+        .add_snippet("pellin repo", "https://github.com/joenayer/pellin")
+        .expect("add repo snippet");
+    snip_store
+        .add_snippet("sign off", "Best,\nJoel")
+        .expect("add sign off");
+    let live_snippets = LiveSnippets::try_new(&snip_store).expect("compile snippets");
+    let custom_verbatim = vec!["notepad.exe".to_string()];
+
+    // 1. Standard app with cleanup_opt_in = true runs all 3 stages
+    let standard = TargetAppContext::desktop(Some("slack.exe"), Some("Slack"));
+    let trace: PostprocessTrace = trace_postprocess_with_snippets(
+        "um check pell in repo please sign off",
+        &live_dict,
+        &live_snippets,
+        true,
+        &standard,
+        &custom_verbatim,
+    );
+    let prod = postprocess_transcript_with_snippets(
+        "um check pell in repo please sign off",
+        &live_dict,
+        &live_snippets,
+        PostprocessOptions::for_target_app_with_verbatim_apps(true, &standard, &custom_verbatim),
+    );
+    assert_eq!(trace.raw, "um check pell in repo please sign off");
+    assert_eq!(trace.after_cleanup, "Check pell in repo please sign off.");
+    assert_eq!(trace.after_dictionary, "Check Pellin repo please sign off.");
+    assert_eq!(
+        trace.text,
+        "Check https://github.com/joenayer/pellin please Best,\nJoel."
+    );
+    assert_eq!(trace.text, prod.text);
+    assert!(trace.cleanup_applied);
+    assert!(trace.cleanup_changed);
+    assert!(trace.dictionary_changed);
+    assert_eq!(trace.snippets_expanded, 2);
+    assert_eq!(trace.active_rules, live_dict.rule_count());
+    assert_eq!(trace.active_snippets, 2);
+    assert_eq!(trace.policy.app_class, TargetAppClass::Standard);
+    assert!(!trace.policy.verbatim_locked);
+    assert!(trace.policy.effective_cleanup);
+
+    // 2. Custom verbatim app blocks cleanup while dictionary + snippets still run
+    let custom = TargetAppContext::desktop(Some("Notepad.exe"), None);
+    let custom_trace = trace_postprocess_with_snippets(
+        "um check pell in repo",
+        &live_dict,
+        &live_snippets,
+        true,
+        &custom,
+        &custom_verbatim,
+    );
+    assert!(!custom_trace.cleanup_applied);
+    assert!(!custom_trace.cleanup_changed);
+    assert!(custom_trace.dictionary_changed);
+    assert_eq!(custom_trace.after_cleanup, "um check pell in repo");
+    assert_eq!(custom_trace.after_dictionary, "um check Pellin repo");
+    assert_eq!(
+        custom_trace.text,
+        "um check https://github.com/joenayer/pellin"
+    );
+    assert_eq!(custom_trace.snippets_expanded, 1);
+    assert!(custom_trace.policy.verbatim_locked);
+    assert!(!custom_trace.policy.is_builtin_ai_app);
+    assert_eq!(
+        custom_trace.policy.matched_custom_verbatim_app.as_deref(),
+        Some("notepad")
+    );
+
+    // 3. Built-in AI app unconditionally blocks cleanup
+    let ai = TargetAppContext::desktop(Some("Claude.exe"), Some("Claude"));
+    let ai_trace = trace_postprocess_with_snippets(
+        "um hello world",
+        &live_dict,
+        &live_snippets,
+        true,
+        &ai,
+        &custom_verbatim,
+    );
+    assert!(!ai_trace.cleanup_applied);
+    assert!(!ai_trace.cleanup_changed);
+    assert!(!ai_trace.dictionary_changed);
+    assert_eq!(ai_trace.snippets_expanded, 0);
+    assert_eq!(ai_trace.text, "um hello world");
+    assert!(ai_trace.policy.is_builtin_ai_app);
+    assert!(ai_trace.policy.verbatim_locked);
+    assert_eq!(ai_trace.policy.app_class, TargetAppClass::AiAssistant);
+}
