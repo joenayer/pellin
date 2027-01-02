@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use pellin_core::dictionary::{
-    CompiledDictionary, DictionaryStore, EntrySource, EntryStatus, LiveDictionary,
+    CompiledDictionary, DictionaryStats, DictionaryStore, EntrySource, EntryStatus, LiveDictionary,
 };
 
 /// Transactional wrapper over `pellin-core::dictionary` for Android JNI/UniFFI callers.
@@ -319,6 +319,18 @@ impl AndroidDictionaryBridge {
         let count = next.import_corrections_txt(text, EntryStatus::Active);
         self.commit_active_change(next)?;
         Ok(count)
+    }
+
+    /// Pure read-only dictionary sovereignty, provenance, and live rule count summary.
+    #[must_use]
+    pub fn stats(&self) -> DictionaryStats {
+        self.store.stats()
+    }
+
+    /// Serializes [`Self::stats`] as JSON for Android `My words` header badges and diagnostics.
+    pub fn stats_json(&self) -> io::Result<String> {
+        serde_json::to_string(&self.stats())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
 
     /// Exports active rules in desktop-compatible `corrections.txt` format.
