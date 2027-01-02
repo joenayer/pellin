@@ -1680,3 +1680,33 @@ fn my_words_model_clear_entries_hot_reloads_and_skips_noop_writes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_model_reset_to_defaults_restores_all_fields_and_is_idempotent() {
+    let mut settings = pellin_ui::sheets::SettingsModel::default();
+    // Already at defaults -> no-op
+    assert!(!settings.reset_to_defaults());
+
+    // Mutate every configurable field
+    settings.shortcut_key = "Alt+Space".to_string();
+    settings.hands_free_chord = "Alt+Shift+Space".to_string();
+    settings.set_engine(pellin_ui::sheets::AsrEngineChoice::CohereTranscribe2Nano);
+    settings.set_cleanup_opt_in(true);
+    settings.set_retention(pellin_common::take_lifecycle::TakeRetentionPolicy {
+        max_delivered: 7,
+        max_failed: 3,
+        max_total_wav_bytes: Some(123_456),
+    });
+    assert!(settings.add_verbatim_app("notepad.exe"));
+
+    // Reset restores factory defaults and ADR-004 invariants
+    assert!(settings.reset_to_defaults());
+    assert_eq!(settings, pellin_ui::sheets::SettingsModel::default());
+    assert!(settings.verbatim_first());
+    assert!(settings.attached_numbers_only());
+    assert!(settings.verbatim_apps.is_empty());
+    assert!(!settings.cleanup_opt_in);
+
+    // Repeated reset is an idempotent no-op
+    assert!(!settings.reset_to_defaults());
+}

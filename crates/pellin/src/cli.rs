@@ -1,6 +1,6 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--clear-takes`, `--show-settings`,
-//! `--update-settings`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
+//! `--update-settings`, `--reset-settings`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
 //! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--enable-all-words`, `--disable-all-words`, `--remove-word`, `--clear-words`,
 //! `--postprocess`).
 
@@ -165,6 +165,23 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --update-settings failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--reset-settings" => {
+            match parse_single_path_flag(&args[1..], "--settings")
+                .and_then(|settings_path| run_reset_settings(settings_path.as_deref()))
+                .and_then(|(reset, settings)| {
+                    write_stdout(&format!(
+                        "{}\n",
+                        format_reset_settings_json(reset, &settings)
+                    ))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --reset-settings failed: {err}");
                     process::exit(1);
                 }
             }
@@ -2545,6 +2562,25 @@ fn run_update_settings(settings_path: &Path, update: SettingsUpdate) -> io::Resu
     }
     settings.save_atomic(settings_path)?;
     Ok(settings)
+}
+
+fn run_reset_settings(settings_path: Option<&Path>) -> io::Result<(bool, SettingsModel)> {
+    let path = settings_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_settings_path);
+    let mut settings = SettingsModel::load_or_default(&path)?;
+    let reset = settings.reset_to_defaults();
+    if reset {
+        settings.save_atomic(&path)?;
+    }
+    Ok((reset, settings))
+}
+
+fn format_reset_settings_json(reset: bool, settings: &SettingsModel) -> String {
+    format!(
+        "{{\"reset\":{reset},\"settings\":{}}}",
+        format_settings_json(settings)
+    )
 }
 
 struct PostprocessArgs {

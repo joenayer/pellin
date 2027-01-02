@@ -153,8 +153,11 @@ for path, tok in [
     ('crates/pellin-ui/src/sheets.rs', 'clear_entries'),
     ('crates/pellin-android-ffi/src/dictionary_bridge.rs', 'clear_entries_json'),
     ('crates/pellin/src/cli.rs', '--clear-words'),
+    ('crates/pellin-ui/src/sheets.rs', 'reset_to_defaults'),
+    ('crates/pellin-android-ffi/src/engine_bridge.rs', 'reset_to_defaults_json'),
+    ('crates/pellin/src/cli.rs', '--reset-settings'),
 ]:
-    assert tok in open(path, encoding='utf-8').read(), f'Missing Slice 32-47 parity token {tok} in {path}'
+    assert tok in open(path, encoding='utf-8').read(), f'Missing Slice 32-48 parity token {tok} in {path}'
 PY
 
 echo "ALL PELLIN GATES PASSED."
