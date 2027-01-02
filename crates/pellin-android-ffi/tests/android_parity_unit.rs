@@ -1983,3 +1983,125 @@ fn android_settings_bridge_reset_to_defaults_json_parity_and_noop_guard() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_settings_bridge_clear_verbatim_apps_is_atomic_idempotent_and_preserves_settings() {
+    let dir = std::env::temp_dir().join(format!(
+        "pellin-android-clear-verbatim-apps-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let settings_path = dir.join("settings.json");
+
+    let mut bridge = pellin_android_ffi::engine_bridge::AndroidSettingsBridge::open(&settings_path)
+        .expect("open");
+
+    // 1. Missing/empty no-op does not create settings.json
+    let empty_json = bridge
+        .clear_verbatim_apps_json()
+        .expect("empty clear_verbatim_apps_json");
+    assert!(
+        empty_json.contains("\"removed_apps\":[]"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"removed_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(
+        empty_json.contains("\"remaining_count\":0"),
+        "got {empty_json}"
+    );
+    assert!(!settings_path.exists());
+
+    // 2. Customize non-verbatim settings + add custom verbatim packages
+    bridge
+        .set_engine(pellin_android_ffi::engine_bridge::AndroidEngineChoice::CohereTranscribe2Nano)
+        .expect("set_engine");
+    bridge.set_cleanup_opt_in(true).expect("set_cleanup_opt_in");
+    bridge
+        .set_retention(pellin_common::take_lifecycle::TakeRetentionPolicy {
+            max_delivered: 12,
+            max_failed: 5,
+            max_total_wav_bytes: Some(54_321),
+        })
+        .expect("set_retention");
+    assert!(bridge
+        .add_verbatim_app("com.example.notes")
+        .expect("add_verbatim_app 1"));
+    assert!(bridge
+        .add_verbatim_app("com.example.mail")
+        .expect("add_verbatim_app 2"));
+    assert!(bridge.is_verbatim_locked_package("com.example.notes"));
+    assert!(bridge.is_verbatim_locked_package("com.openai.chatgpt"));
+
+    // 3. Clear custom verbatim apps while preserving all other settings and built-in AI lock
+    let clear_json = bridge
+        .clear_verbatim_apps_json()
+        .expect("clear_verbatim_apps_json");
+    assert!(
+        clear_json.contains("\"removed_apps\":[\"com.example.notes\",\"com.example.mail\"]"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"removed_count\":2"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"remaining_count\":0"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"engine\":\"cohere-2-nano\""),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"cleanup_opt_in\":true"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"max_delivered\":12"),
+        "got {clear_json}"
+    );
+    assert!(clear_json.contains("\"max_failed\":5"), "got {clear_json}");
+    assert!(
+        clear_json.contains("\"max_total_wav_bytes\":54321"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"verbatim_first\":true"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"attached_numbers_only\":true"),
+        "got {clear_json}"
+    );
+    assert!(
+        clear_json.contains("\"verbatim_apps\":[]"),
+        "got {clear_json}"
+    );
+    assert!(!bridge.is_verbatim_locked_package("com.example.notes"));
+    assert!(bridge.is_verbatim_locked_package("com.openai.chatgpt"));
+
+    // 4. Reload from disk confirms atomic persistence
+    let reloaded = pellin_android_ffi::engine_bridge::AndroidSettingsBridge::open(&settings_path)
+        .expect("reload");
+    assert!(reloaded.settings().verbatim_apps.is_empty());
+    assert!(reloaded.settings().cleanup_opt_in);
+    assert_eq!(
+        reloaded.settings().engine,
+        pellin_android_ffi::engine_bridge::AndroidEngineChoice::CohereTranscribe2Nano
+    );
+
+    // 5. Repeat clear is an idempotent no-op preserving exact disk bytes
+    let raw_before = std::fs::read(&settings_path).expect("read settings.json");
+    let noop_json = bridge
+        .clear_verbatim_apps_json()
+        .expect("noop clear_verbatim_apps_json");
+    assert!(noop_json.contains("\"removed_count\":0"), "got {noop_json}");
+    let raw_after = std::fs::read(&settings_path).expect("re-read settings.json");
+    assert_eq!(raw_before, raw_after);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

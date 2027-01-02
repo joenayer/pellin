@@ -307,6 +307,43 @@ impl AndroidSettingsBridge {
         Ok(true)
     }
 
+    /// Removes all custom verbatim-locked Android package/app IDs atomically while
+    /// preserving all other settings and built-in ADR-004 AI app locks. Skips disk
+    /// writes when already empty and returns the removed IDs in original order.
+    pub fn clear_verbatim_apps(&mut self) -> io::Result<Vec<String>> {
+        if self.settings.verbatim_apps.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut next = self.settings.clone();
+        let removed = std::mem::take(&mut next.verbatim_apps);
+        next.normalize_invariants();
+        write_atomic_json(&self.path, &next)?;
+        self.settings = next;
+        Ok(removed)
+    }
+
+    /// Removes all custom verbatim-locked Android package/app IDs (skipping disk writes
+    /// on no-op) and returns a JSON payload containing `removed_apps`, `removed_count`,
+    /// `remaining_count`, and the resulting `settings` snapshot.
+    pub fn clear_verbatim_apps_json(&mut self) -> io::Result<String> {
+        let removed = self.clear_verbatim_apps()?;
+        let payload = serde_json::json!({
+            "removed_apps": removed,
+            "removed_count": removed.len(),
+            "remaining_count": self.settings.verbatim_apps.len(),
+            "settings": AndroidSettingsExport {
+                engine: self.settings.engine,
+                cleanup_opt_in: self.settings.cleanup_opt_in,
+                retention: self.settings.retention,
+                verbatim_first: self.settings.verbatim_first(),
+                attached_numbers_only: self.settings.attached_numbers_only(),
+                verbatim_apps: self.settings.verbatim_apps.clone(),
+            },
+        });
+        serde_json::to_string(&payload)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
     /// Returns `true` when `package_name` is verbatim-locked (built-in AI app or user-configured).
     #[must_use]
     pub fn is_verbatim_locked_package(&self, package_name: &str) -> bool {
