@@ -270,3 +270,44 @@ fn verbatim_apps_inventory_lists_builtin_rules_and_normalizes_custom_apps() {
     assert_eq!(bounded.custom_verbatim_apps[0], "app-0");
     assert_eq!(bounded.custom_verbatim_apps[255], "app-255");
 }
+
+#[test]
+fn verbatim_apps_export_and_import_txt_round_trips_and_enforces_cap() {
+    assert_eq!(pellin_core::target_app::export_verbatim_apps_txt(&[]), "");
+
+    let existing = vec!["Obsidian.exe".to_string()];
+    let raw_txt = "\u{feff}# Custom verbatim apps\n\n  C:\\Tools\\Obsidian.exe  \ncom.termux\nCOM.TERMUX\nbad\x07app\nnotion.app\n";
+    let (merged, report) = pellin_core::target_app::import_verbatim_apps_txt(&existing, raw_txt);
+    assert_eq!(merged, vec!["obsidian", "com.termux", "notion"]);
+    assert_eq!(report.added, 2);
+    assert_eq!(report.skipped_duplicates, 2);
+    assert_eq!(report.skipped_invalid, 1);
+    assert_eq!(report.skipped_over_cap, 0);
+    assert_eq!(report.total_custom_apps, 3);
+    assert_eq!(
+        report.max_custom_apps,
+        pellin_core::target_app::MAX_VERBATIM_APPS
+    );
+
+    let exported = pellin_core::target_app::export_verbatim_apps_txt(&merged);
+    assert_eq!(exported, "obsidian\ncom.termux\nnotion\n");
+
+    // Round-trip into empty list is lossless
+    let (round_tripped, rt_report) =
+        pellin_core::target_app::import_verbatim_apps_txt(&[], &exported);
+    assert_eq!(round_tripped, merged);
+    assert_eq!(rt_report.added, 3);
+    assert_eq!(rt_report.skipped_duplicates, 0);
+
+    // Cap enforcement (>256 unique entries)
+    let mut big_lines = String::new();
+    for i in 0..270 {
+        big_lines.push_str(&format!("app-{i}.exe\n"));
+    }
+    let (capped, cap_report) = pellin_core::target_app::import_verbatim_apps_txt(&[], &big_lines);
+    assert_eq!(capped.len(), 256);
+    assert_eq!(cap_report.added, 256);
+    assert_eq!(cap_report.skipped_over_cap, 14);
+    assert_eq!(cap_report.total_custom_apps, 256);
+    assert_eq!(cap_report.max_custom_apps, 256);
+}

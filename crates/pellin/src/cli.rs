@@ -1,6 +1,6 @@
 //! Single-binary CLI subcommands (`--list-engines`, `--take-stats`, `--list-takes`,
 //! `--search-takes`, `--export-takes`, `--delete-take`, `--prune-takes`, `--clear-takes`, `--show-settings`,
-//! `--update-settings`, `--reset-settings`, `--clear-verbatim-apps`, `--list-verbatim-apps`, `--check-target-app`, `--word-stats`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
+//! `--update-settings`, `--reset-settings`, `--clear-verbatim-apps`, `--list-verbatim-apps`, `--export-verbatim-apps`, `--import-verbatim-apps`, `--check-target-app`, `--word-stats`, `--list-words`, `--search-words`, `--export-words`, `--import-words`, `--add-word`, `--update-word`,
 //! `--approve-word`, `--approve-all-words`, `--reject-word`, `--reject-all-words`, `--record-edit`, `--enable-word`, `--disable-word`, `--enable-all-words`, `--disable-all-words`, `--remove-word`, `--clear-words`,
 //! `--postprocess`).
 
@@ -26,7 +26,8 @@ use pellin_core::postprocess::{
 use pellin_core::snippets::LiveSnippets;
 use pellin_core::target_app::{
     evaluate_target_app_policy, normalize_app_id_token, TargetAppContext,
-    TargetAppPolicyEvaluation, VerbatimAppsInventory,
+    TargetAppPolicyEvaluation, VerbatimAppsImportReport, VerbatimAppsInventory,
+    MAX_VERBATIM_APPS_IMPORT_BYTES,
 };
 use pellin_ui::sheets::{AsrEngineChoice, SettingsModel};
 
@@ -222,6 +223,35 @@ pub(crate) fn try_run_cli(args: &[String]) -> bool {
                 Ok(()) => {}
                 Err(err) => {
                     eprintln!("pellin --list-verbatim-apps failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--export-verbatim-apps" => {
+            match parse_single_path_flag(&args[1..], "--settings")
+                .and_then(|settings_path| run_export_verbatim_apps(settings_path.as_deref()))
+                .and_then(|txt| write_stdout(&txt))
+            {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --export-verbatim-apps failed: {err}");
+                    process::exit(1);
+                }
+            }
+            true
+        }
+        "--import-verbatim-apps" => {
+            match parse_import_verbatim_apps_args(&args[1..])
+                .and_then(|(input_path, settings_path)| {
+                    run_import_verbatim_apps(&input_path, settings_path.as_deref())
+                })
+                .and_then(|report| {
+                    write_stdout(&format!("{}\n", format_import_verbatim_apps_json(&report)))
+                }) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("pellin --import-verbatim-apps failed: {err}");
                     process::exit(1);
                 }
             }
@@ -2747,6 +2777,92 @@ fn format_verbatim_apps_inventory_json(inventory: &VerbatimAppsInventory) -> Str
         total_builtin_rules,
         total_custom_apps,
         max_custom_apps
+    )
+}
+
+fn run_export_verbatim_apps(settings_path: Option<&Path>) -> io::Result<String> {
+    let path = match settings_path {
+        Some(p) => p.to_path_buf(),
+        None => default_settings_path(),
+    };
+    let settings = SettingsModel::load_or_default(&path)?;
+    Ok(settings.export_verbatim_apps_txt())
+}
+
+fn parse_import_verbatim_apps_args(args: &[String]) -> io::Result<(PathBuf, Option<PathBuf>)> {
+    let mut input_path: Option<PathBuf> = None;
+    let mut settings_path: Option<PathBuf> = None;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--settings" {
+            let val = next_flag_path(args, i, "--settings", "file")?;
+            assign_unique_path(&mut settings_path, "--settings", val, "file")?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--settings=") {
+            assign_unique_path(&mut settings_path, "--settings", val, "file")?;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown argument `{arg}`"),
+            ));
+        } else if input_path.is_none() {
+            if arg.trim().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "input file path for `--import-verbatim-apps` must be non-empty",
+                ));
+            }
+            input_path = Some(PathBuf::from(arg));
+            i += 1;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unexpected extra argument `{arg}`"),
+            ));
+        }
+    }
+
+    let input_path = input_path.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "missing input file path for `--import-verbatim-apps`",
+        )
+    })?;
+    Ok((input_path, settings_path))
+}
+
+fn run_import_verbatim_apps(
+    input_path: &Path,
+    settings_path: Option<&Path>,
+) -> io::Result<VerbatimAppsImportReport> {
+    let raw_txt = read_bounded_regular_text(input_path, MAX_VERBATIM_APPS_IMPORT_BYTES)?;
+    let path = match settings_path {
+        Some(p) => p.to_path_buf(),
+        None => default_settings_path(),
+    };
+    let mut settings = SettingsModel::load_or_default(&path)?;
+    let report = settings.import_verbatim_apps_txt(&raw_txt);
+    if report.added > 0 {
+        settings.save_atomic(&path)?;
+    }
+    Ok(report)
+}
+
+#[must_use]
+fn format_import_verbatim_apps_json(report: &VerbatimAppsImportReport) -> String {
+    let VerbatimAppsImportReport {
+        added,
+        skipped_duplicates,
+        skipped_invalid,
+        skipped_over_cap,
+        total_custom_apps,
+        max_custom_apps,
+    } = report;
+    format!(
+        "{{\"added\":{added},\"skipped_duplicates\":{skipped_duplicates},\"skipped_invalid\":{skipped_invalid},\"skipped_over_cap\":{skipped_over_cap},\"total_custom_apps\":{total_custom_apps},\"max_custom_apps\":{max_custom_apps}}}"
     )
 }
 

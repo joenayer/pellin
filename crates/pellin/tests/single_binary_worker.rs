@@ -6499,3 +6499,145 @@ fn cli_list_verbatim_apps_reports_builtin_and_custom_inventory_and_guards_paths(
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_export_and_import_verbatim_apps_round_trips_and_enforces_guards() {
+    let dir = unique_temp_dir("cli_verbatim_apps_io");
+    let settings_path = dir.join("settings.json");
+    let import_path = dir.join("verbatim.txt");
+
+    // 1. Export on missing settings file is read-only and emits empty stdout
+    let empty_export = std::process::Command::new(pellin_bin())
+        .args(["--export-verbatim-apps", "--settings"])
+        .arg(&settings_path)
+        .output()
+        .expect("run --export-verbatim-apps on missing settings");
+    assert!(
+        empty_export.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&empty_export.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&empty_export.stdout), "");
+    assert!(!settings_path.exists());
+
+    // 1b. No-op import (comments/blanks only) on missing settings file must not create settings.json
+    let noop_path = dir.join("noop.txt");
+    std::fs::write(&noop_path, "# comment only\n\n").expect("write noop file");
+    let noop_out = std::process::Command::new(pellin_bin())
+        .args(["--import-verbatim-apps"])
+        .arg(&noop_path)
+        .args(["--settings"])
+        .arg(&settings_path)
+        .output()
+        .expect("run no-op --import-verbatim-apps");
+    assert!(noop_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&noop_out.stdout).trim(),
+        "{\"added\":0,\"skipped_duplicates\":0,\"skipped_invalid\":0,\"skipped_over_cap\":0,\"total_custom_apps\":0,\"max_custom_apps\":256}"
+    );
+    assert!(!settings_path.exists());
+
+    // 2. Import from .txt file persists and emits exact 6-key JSON
+    std::fs::write(
+        &import_path,
+        "# Verbatim apps\nObsidian.exe\ncom.termux\nobsidian\nbad\x07app\n",
+    )
+    .expect("write import file");
+    let import_out = std::process::Command::new(pellin_bin())
+        .args(["--import-verbatim-apps"])
+        .arg(&import_path)
+        .args(["--settings"])
+        .arg(&settings_path)
+        .output()
+        .expect("run --import-verbatim-apps");
+    assert!(
+        import_out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&import_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&import_out.stdout).trim(),
+        "{\"added\":2,\"skipped_duplicates\":1,\"skipped_invalid\":1,\"skipped_over_cap\":0,\"total_custom_apps\":2,\"max_custom_apps\":256}"
+    );
+    assert!(settings_path.exists());
+
+    // 3. Export returns normalized lines matching lossless round-trip
+    let export_out = std::process::Command::new(pellin_bin())
+        .args(["--export-verbatim-apps", "--settings"])
+        .arg(&settings_path)
+        .output()
+        .expect("run --export-verbatim-apps");
+    assert!(export_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&export_out.stdout),
+        "obsidian\ncom.termux\n"
+    );
+
+    // 4. Guards: missing input arg, unknown flag, directory path, oversized input, Unix symlink
+    let dir_str = dir.to_string_lossy().to_string();
+    let import_str = import_path.to_string_lossy().to_string();
+    for bad_args in [
+        vec!["--export-verbatim-apps", "--bogus"],
+        vec!["--export-verbatim-apps", "--settings", &dir_str],
+        vec!["--import-verbatim-apps"],
+        vec!["--import-verbatim-apps", &import_str, "--bogus"],
+        vec!["--import-verbatim-apps", &dir_str],
+    ] {
+        let out = std::process::Command::new(pellin_bin())
+            .args(&bad_args)
+            .output()
+            .expect("run invalid verbatim apps io args");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    let oversized = dir.join("oversized.txt");
+    std::fs::write(&oversized, vec![b'a'; 65 * 1024]).expect("write oversized file");
+    let over_out = std::process::Command::new(pellin_bin())
+        .args(["--import-verbatim-apps"])
+        .arg(&oversized)
+        .args(["--settings"])
+        .arg(&settings_path)
+        .output()
+        .expect("run oversized import");
+    assert!(
+        !over_out.status.success(),
+        "--import-verbatim-apps must reject oversized files"
+    );
+
+    #[cfg(unix)]
+    {
+        let link_in = dir.join("import-link.txt");
+        std::os::unix::fs::symlink(&import_path, &link_in).expect("create symlink");
+        let link_out = std::process::Command::new(pellin_bin())
+            .args(["--import-verbatim-apps"])
+            .arg(&link_in)
+            .args(["--settings"])
+            .arg(&settings_path)
+            .output()
+            .expect("run symlink import");
+        assert!(
+            !link_out.status.success(),
+            "--import-verbatim-apps must reject symlink input"
+        );
+
+        let link_settings = dir.join("settings-link.json");
+        std::os::unix::fs::symlink(&settings_path, &link_settings)
+            .expect("create settings symlink");
+        let link_settings_out = std::process::Command::new(pellin_bin())
+            .args(["--import-verbatim-apps"])
+            .arg(&import_path)
+            .args(["--settings"])
+            .arg(&link_settings)
+            .output()
+            .expect("run symlink --settings import");
+        assert!(
+            !link_settings_out.status.success(),
+            "--import-verbatim-apps must reject symlink --settings"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

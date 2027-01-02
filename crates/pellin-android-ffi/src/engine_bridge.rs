@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use pellin_common::take_lifecycle::{read_bounded_json, write_atomic_json, TakeRetentionPolicy};
 use pellin_core::decode::Engine;
 use pellin_core::target_app::{
-    evaluate_target_app_policy, is_verbatim_locked_app, normalize_app_id_token,
-    normalize_verbatim_apps, verbatim_apps_inventory, TargetAppContext, TargetAppPolicyEvaluation,
-    VerbatimAppsInventory, MAX_VERBATIM_APPS,
+    evaluate_target_app_policy, export_verbatim_apps_txt, import_verbatim_apps_txt,
+    is_verbatim_locked_app, normalize_app_id_token, normalize_verbatim_apps,
+    verbatim_apps_inventory, TargetAppContext, TargetAppPolicyEvaluation, VerbatimAppsImportReport,
+    VerbatimAppsInventory, MAX_VERBATIM_APPS, MAX_VERBATIM_APPS_IMPORT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -428,6 +429,68 @@ impl AndroidSettingsBridge {
             builtin_title_exact_segments,
             custom_verbatim_apps,
             total_builtin_rules,
+            total_custom_apps,
+            max_custom_apps,
+        };
+        serde_json::to_string(&dto)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    }
+
+    /// Exports user-configured custom verbatim-locked apps as plain text (one per line).
+    #[must_use]
+    pub fn export_verbatim_apps_txt(&self) -> String {
+        export_verbatim_apps_txt(&self.settings.verbatim_apps)
+    }
+
+    /// Imports user-configured custom verbatim-locked apps from plain text, persisting
+    /// atomically only when at least one new token is added.
+    pub fn import_verbatim_apps_txt(
+        &mut self,
+        raw_txt: &str,
+    ) -> io::Result<VerbatimAppsImportReport> {
+        if raw_txt.len() as u64 > MAX_VERBATIM_APPS_IMPORT_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("verbatim apps import exceeds {MAX_VERBATIM_APPS_IMPORT_BYTES} bytes"),
+            ));
+        }
+        let (merged, report) = import_verbatim_apps_txt(&self.settings.verbatim_apps, raw_txt);
+        if report.added > 0 {
+            let mut next = self.settings.clone();
+            next.verbatim_apps = merged;
+            write_atomic_json(&self.path, &next)?;
+            self.settings = next;
+        }
+        Ok(report)
+    }
+
+    /// Imports user-configured custom verbatim-locked apps from plain text and returns
+    /// a JSON report matching CLI `--import-verbatim-apps`.
+    pub fn import_verbatim_apps_txt_json(&mut self, raw_txt: &str) -> io::Result<String> {
+        #[derive(Serialize)]
+        struct VerbatimAppsImportReportJson {
+            added: usize,
+            skipped_duplicates: usize,
+            skipped_invalid: usize,
+            skipped_over_cap: usize,
+            total_custom_apps: usize,
+            max_custom_apps: usize,
+        }
+
+        let VerbatimAppsImportReport {
+            added,
+            skipped_duplicates,
+            skipped_invalid,
+            skipped_over_cap,
+            total_custom_apps,
+            max_custom_apps,
+        } = self.import_verbatim_apps_txt(raw_txt)?;
+
+        let dto = VerbatimAppsImportReportJson {
+            added,
+            skipped_duplicates,
+            skipped_invalid,
+            skipped_over_cap,
             total_custom_apps,
             max_custom_apps,
         };
